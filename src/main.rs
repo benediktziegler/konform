@@ -13,8 +13,8 @@ use git::{find_repo_root, get_changed_files};
 use ignore::WalkBuilder;
 use module_probe::ModuleProbe;
 use output::{
-    emit_zuul_return_or_report, format_fix_hint, has_unsafe_fixable, print_statistics,
-    print_violations, render_for_file, OutputFormat,
+    emit_zuul_return_or_report, exit_code_for, format_fix_hint, has_unsafe_fixable,
+    print_statistics, print_violations, render_for_file, OutputFormat,
 };
 use owo_colors::OwoColorize;
 use rayon::prelude::*;
@@ -739,14 +739,8 @@ after a `\\` continuation); suppress it on another line or fix it",
         changed_files_level,
         args.output_format,
     );
-    let exit_code = print_violations(
-        &reported,
-        &changed_files,
-        args.level,
-        changed_files_level,
-        args.output_format,
-        &active_rules,
-    );
+    let exit_code = exit_code_for(&reported, &changed_files, args.level, changed_files_level);
+    print_violations(&reported, args.output_format, &active_rules);
 
     // --output-file: write the formatted output to disk using the selected format.
     if let Some(ref out_path) = args.output_file {
@@ -785,8 +779,6 @@ after a `\\` continuation); suppress it on another line or fix it",
         let ctx = RecheckContext {
             active_rules: &active_rules,
             config: &config,
-            level: args.level,
-            changed_files_level,
             output_format: args.output_format,
             no_cache: args.no_cache || args.ignore_noqa,
         };
@@ -807,8 +799,6 @@ after a `\\` continuation); suppress it on another line or fix it",
 struct RecheckContext<'a> {
     active_rules: &'a [Box<dyn rules::Rule>],
     config: &'a config::Config,
-    level: Level,
-    changed_files_level: Level,
     output_format: OutputFormat,
     no_cache: bool,
 }
@@ -927,20 +917,7 @@ fn recheck_batch(files: &[PathBuf], ctx: &RecheckContext<'_>, cache: &mut Cache)
         let _ = cache.persist();
     }
 
-    let changed_files = changed_files_for(
-        &violations,
-        ctx.level,
-        ctx.changed_files_level,
-        ctx.output_format,
-    );
-    print_violations(
-        &violations,
-        &changed_files,
-        ctx.level,
-        ctx.changed_files_level,
-        ctx.output_format,
-        ctx.active_rules,
-    );
+    print_violations(&violations, ctx.output_format, ctx.active_rules);
     if violations.is_empty() {
         eprintln!("All checked files are clean \u{2713}");
     }
@@ -1687,8 +1664,6 @@ mod noqa_tests {
         let ctx = RecheckContext {
             active_rules: &active_rules,
             config: &config,
-            level: Level::Error,
-            changed_files_level: Level::Warning,
             output_format: OutputFormat::Json,
             no_cache: false,
         };

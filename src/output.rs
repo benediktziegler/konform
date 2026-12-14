@@ -174,57 +174,42 @@ pub fn has_unsafe_fixable(
 /// [*] 1 fixable with the `--fix` option (2 hidden fixes can be enabled with the `--unsafe-fixes` option).
 /// ```
 ///
-/// Returns `0` when no violation reaches the configured severity threshold,
-/// `1` otherwise.
+/// The exit code is computed separately by [`exit_code_for`], from every
+/// violation, so what is shown never changes whether the run fails.
 pub fn print_violations(
     reported: &HashMap<String, Vec<Violation>>,
-    changed_files: &ChangedFiles,
-    level: Level,
-    changed_files_level: Level,
     output_format: OutputFormat,
     rules: &[Box<dyn Rule>],
-) -> i32 {
+) {
     let pal = theme::palette(colors_enabled());
 
-    // Silent mode: skip all output, just compute and return the exit code.
+    // Silent mode: skip all output.
     if theme::is_silent() {
-        return exit_code_for(reported, changed_files, level, changed_files_level);
+        return;
     }
 
     // Non-full formats bypass the ruff-style block renderer.
     match output_format {
-        OutputFormat::Json => {
-            return print_violations_json(reported, changed_files, level, changed_files_level)
-        }
-        OutputFormat::Concise => {
-            return print_violations_concise(
-                reported,
-                &pal,
-                changed_files,
-                level,
-                changed_files_level,
-            )
-        }
+        OutputFormat::Json => return print_violations_json(reported),
+        OutputFormat::Concise => return print_violations_concise(reported, &pal),
         OutputFormat::Github => {
             print!("{}", render_github(reported));
-            return exit_code_for(reported, changed_files, level, changed_files_level);
+            return;
         }
         OutputFormat::Gitlab => {
             println!("{}", render_gitlab(reported));
-            return exit_code_for(reported, changed_files, level, changed_files_level);
+            return;
         }
         OutputFormat::Sarif => {
             println!("{}", render_sarif(reported));
-            return exit_code_for(reported, changed_files, level, changed_files_level);
+            return;
         }
         OutputFormat::Junit => {
             print!("{}", render_junit(reported));
-            return exit_code_for(reported, changed_files, level, changed_files_level);
+            return;
         }
         // The report is written to `--output-path` by the caller; nothing to print.
-        OutputFormat::Zuul => {
-            return exit_code_for(reported, changed_files, level, changed_files_level);
-        }
+        OutputFormat::Zuul => return,
         OutputFormat::Full => {} // fall through to the full renderer below
     }
 
@@ -350,8 +335,6 @@ pub fn print_violations(
         }
     }
     let _ = err.flush();
-
-    exit_code_for(reported, changed_files, level, changed_files_level)
 }
 
 // ---------------------------------------------------------------------------
@@ -555,17 +538,7 @@ pub fn format_fix_hint(args: &[String], include_unsafe_fixes: bool) -> String {
 // ---------------------------------------------------------------------------
 
 /// Concise single-line renderer: `file:line:col: level[RULE] message`.
-fn print_violations_concise(
-    reported: &HashMap<String, Vec<Violation>>,
-    pal: &theme::Palette,
-    changed_files: &ChangedFiles,
-    level: Level,
-    changed_files_level: Level,
-) -> i32 {
-    if theme::is_silent() {
-        return exit_code_for(reported, changed_files, level, changed_files_level);
-    }
-
+fn print_violations_concise(reported: &HashMap<String, Vec<Violation>>, pal: &theme::Palette) {
     let mut err = BufWriter::new(std::io::stderr().lock());
     let mut paths: Vec<&String> = reported.keys().collect();
     paths.sort();
@@ -605,21 +578,10 @@ fn print_violations_concise(
         }
     }
     let _ = err.flush();
-
-    exit_code_for(reported, changed_files, level, changed_files_level)
 }
 
 /// JSON renderer: writes a JSON array to **stdout**.
-fn print_violations_json(
-    reported: &HashMap<String, Vec<Violation>>,
-    changed_files: &ChangedFiles,
-    level: Level,
-    changed_files_level: Level,
-) -> i32 {
-    if theme::is_silent() {
-        return exit_code_for(reported, changed_files, level, changed_files_level);
-    }
-
+fn print_violations_json(reported: &HashMap<String, Vec<Violation>>) {
     let mut entries: Vec<serde_json::Value> = Vec::new();
 
     let mut paths: Vec<&String> = reported.keys().collect();
@@ -649,11 +611,11 @@ fn print_violations_json(
         "{}",
         serde_json::to_string_pretty(&entries).unwrap_or_default()
     );
-    exit_code_for(reported, changed_files, level, changed_files_level)
 }
 
-/// Shared exit-code computation used by all renderers.
-fn exit_code_for(
+/// The exit code for `reported`: `1` when any violation reaches its file's
+/// threshold (`changed_files_level` for changed files, else `level`).
+pub fn exit_code_for(
     reported: &HashMap<String, Vec<Violation>>,
     changed_files: &ChangedFiles,
     level: Level,
@@ -1159,15 +1121,11 @@ mod tests {
             "a.py".to_owned(),
             vec![viol("a.py", 1, 0, "KIS001", Level::Error, "m")],
         )]);
-        let code = print_violations(
-            &reported,
-            &changed(&[]),
-            Level::Error,
-            Level::Error,
-            OutputFormat::Zuul,
-            &[],
+        print_violations(&reported, OutputFormat::Zuul, &[]);
+        assert_eq!(
+            exit_code_for(&reported, &changed(&[]), Level::Error, Level::Error),
+            1
         );
-        assert_eq!(code, 1);
         // `--output-file` falls back to JSON for this format.
         assert!(render_for_file(&reported, OutputFormat::Zuul).contains("\"filename\""));
     }
@@ -1680,18 +1638,16 @@ mod tests {
     }
 
     #[test]
-    fn json_stdout_writer_exit_code() {
-        // `print_violations_json` streams to stdout; only its exit code is
-        // observable here.
+    fn exit_code_follows_the_level() {
         let changed = ChangedFiles {
             files: HashSet::new(),
         };
         assert_eq!(
-            print_violations_json(&HashMap::new(), &changed, Level::Error, Level::Error),
+            exit_code_for(&HashMap::new(), &changed, Level::Error, Level::Error),
             0
         );
         assert_eq!(
-            print_violations_json(&sample(), &changed, Level::Error, Level::Error),
+            exit_code_for(&sample(), &changed, Level::Error, Level::Error),
             1
         );
     }

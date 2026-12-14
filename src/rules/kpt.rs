@@ -12,7 +12,8 @@
 //!    from that array; otherwise from `[[rules]]`.
 //! 3. **Auto-discovered** `[[patterns]]` in `konform_rules.toml` next to the
 //!    config file, so KPT patterns can live with the KST structural rules.
-//! 4. **Auto-discovered** `konform_patterns.toml` next to the config file.
+//! 4. **Auto-discovered** `konform_patterns.toml` next to the config file
+//!    (deprecated, removed in 1.0; see `konform migrate`).
 //! 5. **Auto-discovered** `konform_patterns.yaml` (legacy / migration compat).
 //! 6. **No patterns**: the rule runs but emits zero violations.
 //!
@@ -330,7 +331,7 @@ impl Rule for KptRule {
     }
 
     fn description(&self) -> &str {
-        "Checks files against user-defined regex patterns from konform_patterns.toml."
+        "Checks files against user-defined regex patterns from konform_rules.toml."
     }
 
     fn fixable(&self) -> bool {

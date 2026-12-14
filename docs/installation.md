@@ -39,7 +39,7 @@ Add `--signer-workflow benediktziegler/konform/.github/workflows/release.yml` to
 
 ## Initialising a project
 
-`konform init` adds a `[tool.konform]` section to an existing `pyproject.toml` (after any Ruff blocks) (or creates `konform.toml` if there is none) and adds a `konform_patterns.toml`:
+`konform init` adds a `[tool.konform]` section to an existing `pyproject.toml` (after any Ruff blocks) (or creates `konform.toml` if there is none) and adds a `konform_rules.toml` (user-defined patterns and structural rules; rename it with the `rules-file` setting):
 
 ```console
 $ konform init
@@ -48,7 +48,7 @@ $ konform init
 | Flag            | Effect                                                                  |
 | --------------- | ----------------------------------------------------------------------- |
 | `--force`       | Create `konform.toml` even if `pyproject.toml`/`konform.toml` exists    |
-| `--no-patterns` | Skip creating `konform_patterns.toml`                                   |
+| `--no-patterns` | Skip creating `konform_rules.toml`                                      |
 | `--diff`        | Show what would be created without writing files                        |
 
 ## Shell completions

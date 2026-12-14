@@ -168,6 +168,14 @@ pub struct Config {
     // ── Rule selection / configuration ──────────────────────────────────────
     pub lint: LintConfig,
 
+    // ── Rules file ─────────────────────────────────────────────────────────
+    /// The one file holding user-defined patterns (`[[patterns]]`) and
+    /// structural rules (`[[rules]]`). Relative to the config directory.
+    /// Defaults to `konform_rules.toml` next to the config file. A
+    /// `rules_file` set on `user-defined-patterns` or `structural-rules`
+    /// overrides it for that rule.
+    pub rules_file: Option<String>,
+
     // ── Python interpreter for module probing ─────────────────────────────
     /// Explicit path to the Python interpreter.
     /// A relative path is resolved against the config directory. When `None`,
@@ -256,6 +264,7 @@ impl Default for Config {
             exclude: vec![],
             extend_exclude: vec![],
             lint: LintConfig::default(),
+            rules_file: None,
             python: None,
             config_dir: None,
             config_file: None,
@@ -409,6 +418,26 @@ impl Config {
         out
     }
 
+    /// Hand the top-level `rules-file` to both rules that read it, unless a
+    /// rule sets its own `rules_file`.
+    fn share_rules_file(&mut self) {
+        let Some(file) = self.rules_file.clone() else {
+            return;
+        };
+        for name in ["user-defined-patterns", "structural-rules"] {
+            let entry = self
+                .lint
+                .rules
+                .entry(name.to_owned())
+                .or_insert_with(|| toml::Value::Table(Default::default()));
+            if let Some(table) = entry.as_table_mut() {
+                table
+                    .entry("rules_file")
+                    .or_insert_with(|| toml::Value::String(file.clone()));
+            }
+        }
+    }
+
     /// Return the raw TOML configuration blob for a rule, looked up by its
     /// [`crate::rules::Rule::config_name`].
     ///
@@ -513,6 +542,7 @@ fn load_config_file(path: PathBuf) -> Config {
     cfg.config_dir = config_dir;
     cfg.extends = chain.split_off(1);
     cfg.errors = errors;
+    cfg.share_rules_file();
 
     // ── Module-probe search roots (mirrors Ruff's `src` resolution order) ───
     // `src` is intentionally not part of the typed `Config` struct above: it

@@ -41,10 +41,10 @@ fn init_creates_config_and_patterns_in_empty_dir() {
         .assert()
         .success()
         .stderr(contains("Created konform.toml"))
-        .stderr(contains("Created konform_patterns.toml"));
+        .stderr(contains("Created konform_rules.toml"));
 
     assert!(read(dir.path().join("konform.toml")).contains("# konform.toml"));
-    assert!(dir.path().join("konform_patterns.toml").is_file());
+    assert!(dir.path().join("konform_rules.toml").is_file());
 }
 
 #[test]
@@ -54,10 +54,10 @@ fn init_no_patterns_skips_patterns_file() {
         .args(["init", "--no-patterns"])
         .assert()
         .success()
-        .stderr(contains("konform_patterns.toml").not());
+        .stderr(contains("konform_rules.toml").not());
 
     assert!(dir.path().join("konform.toml").is_file());
-    assert!(!dir.path().join("konform_patterns.toml").exists());
+    assert!(!dir.path().join("konform_rules.toml").exists());
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn init_diff_prints_plan_without_writing() {
         .stdout(contains("--- /dev/null"))
         .stdout(contains("konform.toml"))
         .stdout(contains("+# konform.toml"))
-        .stdout(contains("konform_patterns.toml"));
+        .stdout(contains("konform_rules.toml"));
 
     let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
     assert!(entries.is_empty(), "--diff must not write: {entries:?}");
@@ -1020,4 +1020,64 @@ fn completions_prints_a_script_per_shell() {
         .args(["completions", "nushell"])
         .assert()
         .failure();
+}
+
+#[test]
+fn migrate_moves_legacy_patterns_into_konform_rules_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("konform.toml"), "").unwrap();
+    std::fs::write(
+        dir.path().join("konform_rules.toml"),
+        "[[rules]]\nid = \"KST001\"\nmessage = \"m\"\nmatch = { kind = \"assert\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("konform_patterns.toml"),
+        "[[rules]]\nid = \"KPT001\"\nmessage = \"m\"\npattern = 'x'\n",
+    )
+    .unwrap();
+
+    konform(dir.path())
+        .args(["migrate", "--diff"])
+        .assert()
+        .success()
+        .stdout(contains("+[[patterns]]"));
+    assert!(dir.path().join("konform_patterns.toml").is_file());
+
+    konform(dir.path()).arg("migrate").assert().success();
+    assert!(!dir.path().join("konform_patterns.toml").exists());
+    let merged = read(dir.path().join("konform_rules.toml"));
+    assert!(
+        merged.contains("[[patterns]]") && merged.contains("KST001"),
+        "{merged}"
+    );
+
+    konform(dir.path())
+        .arg("migrate")
+        .assert()
+        .success()
+        .stderr(contains("Nothing to migrate"));
+}
+
+#[test]
+fn rules_file_setting_names_the_single_rules_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("konform.toml"),
+        "rules-file = \"lint.toml\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("lint.toml"),
+        "[[patterns]]\nid = \"KPT001\"\nmessage = \"no x\"\npattern = 'x = 1'\n\n\
+         [[rules]]\nid = \"KST001\"\nmessage = \"no assert\"\nmatch = { kind = \"assert\" }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("a.py"), "x = 1\nassert x\n").unwrap();
+
+    konform(dir.path())
+        .args(["check", "a.py"])
+        .assert()
+        .stderr(contains("KPT001"))
+        .stderr(contains("KST001"));
 }

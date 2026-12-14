@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  rust_version: "1.97"
+  rust_version: "1.98"
 
 jobs:
   # On tag pushes, hold the whole release until every other workflow run for

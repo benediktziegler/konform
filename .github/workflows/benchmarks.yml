@@ -35,7 +35,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  rust_version: "1.97"
+  rust_version: "1.98"
 
 jobs:
   codspeed:

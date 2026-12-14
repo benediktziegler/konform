@@ -42,7 +42,7 @@ Patterns are loaded from the first available source:
 1. Inline `[[tool.konform.lint.user-defined-patterns.rules]]` in the config file.
 2. `rules_file` in `[tool.konform.lint.user-defined-patterns]`, or the top-level `rules-file` in `[tool.konform]`.
 3. `[[patterns]]` in `konform_rules.toml`, auto-discovered next to the config file.
-4. `konform_patterns.toml` / `konform_patterns.yaml` (deprecated; see `konform migrate`).
+4. `konform_patterns.toml` / `konform_patterns.yaml` (deprecated, removed in 1.0; see `konform migrate`).
 
 ## One rules file
 

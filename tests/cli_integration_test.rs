@@ -1462,3 +1462,32 @@ fn unknown_rule_selectors_are_warned_about() {
         .stderr(contains("unknown rule selector `XYZ9` in `lint.ignore`"))
         .stderr(contains("`KIS`").not());
 }
+
+/// A directory whose only violation is a KIS001 warning, with `extra` added
+/// to its `konform.toml`.
+fn warning_dir(extra: &str) -> tempfile::TempDir {
+    let dir = violating_dir();
+    std::fs::write(
+        dir.path().join("konform.toml"),
+        format!("{extra}\n[lint.module-only-imports]\nlevel = \"warning\"\n"),
+    )
+    .unwrap();
+    dir
+}
+
+/// `lint.level` in the config sets the exit threshold; `--level` overrides it.
+#[test]
+fn lint_level_from_the_config_sets_the_exit_threshold() {
+    let run = |dir: &tempfile::TempDir, args: &[&str]| {
+        Command::cargo_bin("konform")
+            .unwrap()
+            .current_dir(dir.path())
+            .args(["check", "--no-cache", "app.py"])
+            .args(args)
+            .assert()
+    };
+    run(&warning_dir(""), &[]).code(0);
+    let strict = warning_dir("[lint]\nlevel = \"warning\"\n");
+    run(&strict, &[]).code(1);
+    run(&strict, &["--level", "error"]).code(0);
+}

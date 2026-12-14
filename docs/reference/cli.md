@@ -94,7 +94,7 @@ konform check [OPTIONS] <FILE_PATHS>...
 
 | Option | Description |
 | ------ | ----------- |
-| `--level <LEVEL>` | Minimum severity level that causes a non-zero exit<br><br>Default: `error` |
+| `--level <LEVEL>` | Minimum severity level that causes a non-zero exit.<br><br>Defaults to `lint.level` in the config file, else `error`. |
 | `--changed-files-level <CHANGED_FILES_LEVEL>` | Override the exit severity for changed-file violations. Defaults to `--level` |
 | `-n, --no-cache` | Bypass the file-level result cache |
 | `--cache-dir <CACHE_DIR>` | Override the cache directory for this run |

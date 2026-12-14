@@ -300,8 +300,10 @@ pub struct CheckArgs {
 
     // ── Miscellaneous ─────────────────────────────────────────────────────
     /// Minimum severity level that causes a non-zero exit.
-    #[arg(long, value_parser = parse_level, default_value = "error", help_heading = "Miscellaneous")]
-    pub level: Level,
+    ///
+    /// Defaults to `lint.level` in the config file, else `error`.
+    #[arg(long, value_parser = parse_level, help_heading = "Miscellaneous")]
+    pub level: Option<Level>,
 
     /// Override the exit severity for changed-file violations. Defaults to `--level`.
     #[arg(long, value_parser = parse_level, help_heading = "Miscellaneous")]

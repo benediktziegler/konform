@@ -398,6 +398,11 @@ fn run_check(args: CheckArgs, isolated: bool) {
         config.cache_dir = cd.to_string_lossy().into_owned();
     }
     apply_cli_overrides(&mut config, &args.common);
+    // --level overrides `lint.level`.
+    if let Some(level) = args.level {
+        config.lint.level = level;
+    }
+    let level = config.lint.level;
 
     // Walk only real (non-stdin) paths; "-" is not a filesystem path.
     let all_file_paths: Vec<PathBuf> = args
@@ -472,7 +477,7 @@ Check `[tool.konform] python` (or your virtualenv) and try again.",
     }
     exit_on_config_errors(&config, &active_rules);
 
-    let level_str = args.level.to_string();
+    let level_str = level.to_string();
     let _ = cache::init(&cache_root);
     // `extend-select` changes which rules run, so it is part of the cache key.
     let selection_key: Vec<String> = config
@@ -732,14 +737,10 @@ after a `\\` continuation); suppress it on another line or fix it",
     // ── Reporting ───────────────────────────────────────────────────────────────────
     let reported = violations;
 
-    let changed_files_level = args.changed_files_level.unwrap_or(args.level);
-    let changed_files = changed_files_for(
-        &reported,
-        args.level,
-        changed_files_level,
-        args.output_format,
-    );
-    let exit_code = exit_code_for(&reported, &changed_files, args.level, changed_files_level);
+    let changed_files_level = args.changed_files_level.unwrap_or(level);
+    let changed_files =
+        changed_files_for(&reported, level, changed_files_level, args.output_format);
+    let exit_code = exit_code_for(&reported, &changed_files, level, changed_files_level);
     print_violations(&reported, args.output_format, &active_rules);
 
     // --output-file: write the formatted output to disk using the selected format.

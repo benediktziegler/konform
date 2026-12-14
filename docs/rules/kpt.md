@@ -40,16 +40,13 @@ level   = "warning"
 Patterns are loaded from the first available source:
 
 1. Inline `[[tool.konform.lint.user-defined-patterns.rules]]` in the config file.
-2. `rules_file = "path"` in `[tool.konform.lint.user-defined-patterns]`.
+2. `rules_file` in `[tool.konform.lint.user-defined-patterns]`, or the top-level `rules-file` in `[tool.konform]`.
 3. `[[patterns]]` in `konform_rules.toml`, auto-discovered next to the config file.
-4. `konform_patterns.toml`, auto-discovered next to the config file.
-5. `konform_patterns.yaml` (legacy fallback).
+4. `konform_patterns.toml` / `konform_patterns.yaml` (deprecated; see `konform migrate`).
 
-A standalone file uses plain `[[rules]]` tables.
+## One rules file
 
-## Keeping patterns in konform_rules.toml
-
-Patterns can share one file with the [structural rules](kst.md): put them in `[[patterns]]` tables of `konform_rules.toml`, next to its KST `[[rules]]`.
+Patterns and the [structural rules](kst.md) share one file, `konform_rules.toml`: patterns are `[[patterns]]` tables, structural rules are `[[rules]]` tables.
 
 ```toml
 # konform_rules.toml
@@ -64,7 +61,13 @@ message = "Do not use assert inside a pytest fixture."
 match   = { kind = "assert", inside = { decorated_with = "pytest.fixture" } }
 ```
 
-Only the first available source is used; sources are never merged. Once `konform_rules.toml` has a `[[patterns]]` array, `konform_patterns.toml` and `konform_patterns.yaml` are ignored, with a warning. Inline patterns and `rules_file` still take precedence over it. `rules_file` may also name a file with `[[patterns]]`, such as a `konform_rules.toml` elsewhere. The `level` default and the other options stay in `[tool.konform.lint.user-defined-patterns]`.
+To use another file name, set `rules-file` in `[tool.konform]`; both rule kinds then read that file. A `rules_file` on one rule overrides it for that rule.
+
+Sources are never merged: the first available one is used. Once the rules file has `[[patterns]]`, a leftover `konform_patterns.toml` or `.yaml` is ignored, with a warning.
+
+## Migrating from konform_patterns.toml
+
+`konform migrate` moves the patterns of a legacy `konform_patterns.toml` (or `.yaml`) into the rules file, keeps its comments, and removes the old file. `konform migrate --diff` shows the change first. It refuses if the rules file already has `[[patterns]]`.
 
 ## Pattern entry fields
 
@@ -111,7 +114,7 @@ Configured in `[tool.konform.lint.user-defined-patterns]`.
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `level` | `"warning" \| "error"` | `"warning"` | Default severity for patterns that don't set their own. |
-| `rules_file` | `str` | unset | Load patterns from this file instead of auto-discovery. |
+| `rules_file` | `str` | unset | Load patterns from this file instead of auto-discovery. Defaults to the top-level `rules-file`. |
 | `rules` | `array of tables` | `[]` | Inline pattern entries. |
 
 ## Suppression

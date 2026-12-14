@@ -571,16 +571,15 @@ impl Rule for KptRule {
                         ```\n\n\
                         Patterns are loaded from the first available source:\n\n\
                         1. Inline `[[tool.konform.lint.user-defined-patterns.rules]]` in the config file.\n\
-                        2. `rules_file = \"path\"` in `[tool.konform.lint.user-defined-patterns]`.\n\
+                        2. `rules_file` in `[tool.konform.lint.user-defined-patterns]`, or the top-level `rules-file` in `[tool.konform]`.\n\
                         3. `[[patterns]]` in `konform_rules.toml`, auto-discovered next to the config file.\n\
-                        4. `konform_patterns.toml`, auto-discovered next to the config file.\n\
-                        5. `konform_patterns.yaml` (legacy fallback).\n\n\
-                        A standalone file uses plain `[[rules]]` tables.",
+                        4. `konform_patterns.toml` / `konform_patterns.yaml` (deprecated; see `konform migrate`).",
                 },
                 DocSection {
-                    title: "Keeping patterns in konform_rules.toml",
-                    body: "Patterns can share one file with the [structural rules](kst.md): put them \
-                        in `[[patterns]]` tables of `konform_rules.toml`, next to its KST `[[rules]]`.\n\n\
+                    title: "One rules file",
+                    body: "Patterns and the [structural rules](kst.md) share one file, \
+                        `konform_rules.toml`: patterns are `[[patterns]]` tables, structural rules \
+                        are `[[rules]]` tables.\n\n\
                         ```toml\n\
                         # konform_rules.toml\n\
                         [[patterns]]\n\
@@ -593,12 +592,17 @@ impl Rule for KptRule {
                         message = \"Do not use assert inside a pytest fixture.\"\n\
                         match   = { kind = \"assert\", inside = { decorated_with = \"pytest.fixture\" } }\n\
                         ```\n\n\
-                        Only the first available source is used; sources are never merged. Once \
-                        `konform_rules.toml` has a `[[patterns]]` array, `konform_patterns.toml` and \
-                        `konform_patterns.yaml` are ignored, with a warning. Inline patterns and \
-                        `rules_file` still take precedence over it. `rules_file` may also name a file \
-                        with `[[patterns]]`, such as a `konform_rules.toml` elsewhere. The `level` \
-                        default and the other options stay in `[tool.konform.lint.user-defined-patterns]`.",
+                        To use another file name, set `rules-file` in `[tool.konform]`; both rule \
+                        kinds then read that file. A `rules_file` on one rule overrides it for \
+                        that rule.\n\n\
+                        Sources are never merged: the first available one is used. Once the rules \
+                        file has `[[patterns]]`, a leftover `konform_patterns.toml` or `.yaml` is \
+                        ignored, with a warning.\n\n\
+                        ## Migrating from konform_patterns.toml\n\n\
+                        `konform migrate` moves the patterns of a legacy `konform_patterns.toml` \
+                        (or `.yaml`) into the rules file, keeps its comments, and removes the old \
+                        file. `konform migrate --diff` shows the change first. It refuses if the \
+                        rules file already has `[[patterns]]`.",
                 },
                 DocSection {
                     title: "Pattern entry fields",
@@ -651,7 +655,7 @@ impl Rule for KptRule {
                     name: "rules_file",
                     ty: "str",
                     default: "unset".to_owned(),
-                    description: "Load patterns from this file instead of auto-discovery.",
+                    description: "Load patterns from this file instead of auto-discovery. Defaults to the top-level `rules-file`.",
                 },
                 RuleOption {
                     name: "rules",
@@ -770,6 +774,10 @@ fn load_patterns(
         let candidate = dir.join(name);
         if candidate.is_file() {
             if let Some(patterns) = load_from_file(&candidate, default_level) {
+                eprintln!(
+                    "konform: {name} is deprecated: run `konform migrate` to move its \
+                     patterns into {SHARED_RULES_FILE}"
+                );
                 return patterns;
             }
         }

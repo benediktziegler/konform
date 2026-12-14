@@ -121,6 +121,11 @@ pub enum Command {
     /// Initialise konform in the current directory.
     Init(InitArgs),
 
+    /// Move user-defined patterns from the legacy `konform_patterns.toml` /
+    /// `.yaml` into the single rules file (`konform_rules.toml`, or the
+    /// configured `rules-file`).
+    Migrate(MigrateArgs),
+
     /// Print a shell completion script to stdout.
     ///
     /// Example: `konform completions zsh > ~/.zfunc/_konform`
@@ -381,6 +386,19 @@ pub struct CleanArgs {
 // init
 // ---------------------------------------------------------------------------
 
+/// Arguments for the `migrate` subcommand.
+#[derive(Args, Debug)]
+pub struct MigrateArgs {
+    /// Project directory (where the config file lives). Defaults to the
+    /// current working directory.
+    #[arg(default_value = ".")]
+    pub path: PathBuf,
+
+    /// Show what would change without writing any files.
+    #[arg(long, default_value_t = false)]
+    pub diff: bool,
+}
+
 /// Arguments for the `init` subcommand.
 #[derive(Args, Debug)]
 pub struct InitArgs {
@@ -393,7 +411,7 @@ pub struct InitArgs {
     #[arg(long, default_value_t = false)]
     pub force: bool,
 
-    /// Skip creating `konform_patterns.toml`.
+    /// Skip creating `konform_rules.toml`.
     #[arg(long = "no-patterns", default_value_t = false)]
     pub no_patterns: bool,
 

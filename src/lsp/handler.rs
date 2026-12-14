@@ -978,6 +978,7 @@ fn watch_globs(config: &crate::config::Config) -> Vec<String> {
     .to_vec();
 
     for rule in ["user-defined-patterns", "structural-rules"] {
+        // `rules-file` is shared into both rules' own `rules_file` on load.
         let rules_file = config
             .rule_config(rule)
             .get("rules_file")

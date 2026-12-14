@@ -36,8 +36,8 @@ updates:
       prefix: "deps(zed)"
       include: "scope"
 
-  # pip dependencies (Python dev tools)
-  - package-ecosystem: "pip"
+  # Python dev tools (uv.lock, including the zensical docs toolchain)
+  - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: "weekly"

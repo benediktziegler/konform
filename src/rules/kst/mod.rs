@@ -694,7 +694,7 @@ impl Rule for KstRule {
                         Rules are loaded from the first available source:\n\n\
                         1. Inline `[[tool.konform.lint.structural-rules.rules]]` in the config file.\n\
                         2. `rules_file = \"path\"` in `[tool.konform.lint.structural-rules]` (`.toml` or `.yaml`).\n\
-                        3. `konform_rules.toml` next to the config file (use `[[rules]]` tables).\n\n\
+                        3. `konform_rules.toml` next to the config file (use `[[rules]]` tables; it may also hold KPT `[[patterns]]`, see [user-defined-patterns](kpt.md)).\n\n\
                         An invalid rule is a hard error: `konform check` prints every problem \
                         (`error: <source>: rule 'KST002': <why>`) and exits 2 without linting, so \
                         a typo cannot produce a false green in CI. The language server instead \
@@ -1581,6 +1581,18 @@ match = { all = [{ kind = "function" }, { name = "^_" }] }
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("konform_rules.toml"), FILE_RULES).unwrap();
         let r = KstRule::new(Some(dir.path().to_path_buf()));
+        assert_eq!(r.check(&ctx("assert 1\n"), &cfg("")).len(), 1);
+    }
+
+    #[test]
+    fn konform_rules_toml_may_also_hold_kpt_patterns() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = format!(
+            "{FILE_RULES}\n[[patterns]]\nid = \"KPT001\"\nmessage = \"m\"\npattern = 'x'\n"
+        );
+        std::fs::write(dir.path().join("konform_rules.toml"), shared).unwrap();
+        let r = KstRule::new(Some(dir.path().to_path_buf()));
+        assert!(r.config_errors(&cfg("")).is_empty());
         assert_eq!(r.check(&ctx("assert 1\n"), &cfg("")).len(), 1);
     }
 

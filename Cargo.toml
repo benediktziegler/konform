@@ -91,7 +91,7 @@ crossbeam-channel = "0.5"
 # Watch mode (step 26)
 # ---------------------------------------------------------------------------
 # Cross-platform filesystem event notifications.
-notify = "8"
+notify = "9"
 terminal_size = "0.4.4"
 
 # Restore the default SIGPIPE action for CLI commands (see main.rs).

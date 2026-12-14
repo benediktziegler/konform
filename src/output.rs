@@ -7,6 +7,7 @@
 //! Colour choices are centralised in [`crate::theme`]; change
 //! [`crate::theme::ACTIVE_THEME`] to restyle all output at once.
 
+use crate::config::{OutputFilter, ZuulOutputConfig, ZuulWarnings};
 use crate::rules::Rule;
 use crate::theme;
 use crate::types::{ChangedFiles, Level, Violation};
@@ -80,7 +81,18 @@ pub fn paint_stdout(s: &str, style: impl FnOnce(&str) -> String) -> String {
 }
 
 /// Output format for violations.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    clap::ValueEnum,
+    serde::Deserialize,
+    serde::Serialize,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum OutputFormat {
     /// Ruff-style output with arrows and help lines (default).
     #[default]
@@ -148,6 +160,62 @@ pub fn has_unsafe_fixable(
 }
 
 // ---------------------------------------------------------------------------
+// Output filter
+// ---------------------------------------------------------------------------
+
+/// How many violations an [`OutputFilter`] hid, by severity.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Hidden {
+    pub errors: usize,
+    pub warnings: usize,
+}
+
+impl Hidden {
+    /// `"2 errors and 1 warning hidden by output settings."`, or `None` when
+    /// nothing was hidden.
+    pub fn summary(&self) -> Option<String> {
+        let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        let counts = match (self.errors, self.warnings) {
+            (0, 0) => return None,
+            (e, 0) => count(e, "error"),
+            (0, w) => count(w, "warning"),
+            (e, w) => format!("{} and {}", count(e, "error"), count(w, "warning")),
+        };
+        Some(format!("{counts} hidden by output settings."))
+    }
+}
+
+/// The violations `filter` shows, without files left with none, and the
+/// counts of those it hides.
+pub fn visible(
+    reported: &HashMap<String, Vec<Violation>>,
+    filter: &OutputFilter,
+) -> (HashMap<String, Vec<Violation>>, Hidden) {
+    let mut hidden = Hidden::default();
+    let mut shown = HashMap::new();
+    for (path, violations) in reported {
+        let kept: Vec<Violation> = violations
+            .iter()
+            .filter(|v| {
+                let show = filter.shows(&v.rule, v.level);
+                if !show {
+                    match v.level {
+                        Level::Error => hidden.errors += 1,
+                        Level::Warning => hidden.warnings += 1,
+                    }
+                }
+                show
+            })
+            .cloned()
+            .collect();
+        if !kept.is_empty() {
+            shown.insert(path.clone(), kept);
+        }
+    }
+    (shown, hidden)
+}
+
+// ---------------------------------------------------------------------------
 // print_violations
 // ---------------------------------------------------------------------------
 
@@ -178,6 +246,7 @@ pub fn has_unsafe_fixable(
 /// violation, so what is shown never changes whether the run fails.
 pub fn print_violations(
     reported: &HashMap<String, Vec<Violation>>,
+    hidden: Hidden,
     output_format: OutputFormat,
     rules: &[Box<dyn Rule>],
 ) {
@@ -191,7 +260,7 @@ pub fn print_violations(
     // Non-full formats bypass the ruff-style block renderer.
     match output_format {
         OutputFormat::Json => return print_violations_json(reported),
-        OutputFormat::Concise => return print_violations_concise(reported, &pal),
+        OutputFormat::Concise => return print_violations_concise(reported, hidden, &pal),
         OutputFormat::Github => {
             print!("{}", render_github(reported));
             return;
@@ -309,6 +378,9 @@ pub fn print_violations(
                 ),
             };
             let _ = writeln!(err, "{found}");
+            if let Some(line) = hidden.summary() {
+                let _ = writeln!(err, "{line}");
+            }
 
             let _ = match (safe_fixable_count > 0, unsafe_fixable_count > 0) {
                 (true, false) => writeln!(err,
@@ -330,6 +402,8 @@ pub fn print_violations(
                 ),
                 (false, false) => Ok(()),
             };
+        } else if let Some(line) = hidden.summary() {
+            let _ = writeln!(err, "{line}");
         } else {
             let _ = writeln!(err, "{}", pal.success("All checks passed!"));
         }
@@ -345,29 +419,55 @@ pub fn print_violations(
 ///
 /// Violations in files changed in the current git change become inline file
 /// comments; all others are listed as warnings (`path:line: message`, in path
-/// order so the output is deterministic).
+/// order so the output is deterministic). `options` can drop either part,
+/// count the warnings in one line, or cap how many are listed.
 pub fn emit_zuul_return(
     output_path: &Path,
     reported: &HashMap<String, Vec<Violation>>,
     changed_files: &ChangedFiles,
+    options: &ZuulOutputConfig,
 ) -> anyhow::Result<()> {
     let mut file_comments: HashMap<String, Vec<Violation>> = HashMap::new();
-    let mut warnings: Vec<String> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    let mut unchanged_files = 0usize;
     let mut paths: Vec<&String> = reported.keys().collect();
     paths.sort();
     for path in paths {
         let viols = &reported[path];
         if changed_files.contains(path) {
-            file_comments.insert(path.clone(), viols.clone());
+            if options.file_comments {
+                file_comments.insert(path.clone(), viols.clone());
+            }
         } else {
+            unchanged_files += 1;
             for v in viols {
                 let msg = &v.message;
                 let line = v.line;
-                warnings.push(format!("{path}:{line}: {msg}"));
+                lines.push(format!("{path}:{line}: {msg}"));
             }
         }
     }
-    write_zuul_return(output_path, file_comments, warnings)
+    let plural = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    let warnings = match options.warnings {
+        ZuulWarnings::All => {
+            if options.max_warnings > 0 && lines.len() > options.max_warnings {
+                let rest = lines.len() - options.max_warnings;
+                lines.truncate(options.max_warnings);
+                lines.push(format!(
+                    "konform: {} in unchanged files not shown.",
+                    plural(rest, "more violation")
+                ));
+            }
+            lines
+        }
+        ZuulWarnings::Summary if !lines.is_empty() => vec![format!(
+            "konform: {} in {}.",
+            plural(lines.len(), "violation"),
+            plural(unchanged_files, "unchanged file")
+        )],
+        ZuulWarnings::Summary | ZuulWarnings::None => vec![],
+    };
+    write_zuul_return(output_path, file_comments, warnings, options.include_help)
 }
 
 /// Like [`emit_zuul_return`], but prints the error to stderr; returns whether
@@ -376,8 +476,9 @@ pub fn emit_zuul_return_or_report(
     output_path: &Path,
     reported: &HashMap<String, Vec<Violation>>,
     changed_files: &ChangedFiles,
+    options: &ZuulOutputConfig,
 ) -> bool {
-    match emit_zuul_return(output_path, reported, changed_files) {
+    match emit_zuul_return(output_path, reported, changed_files, options) {
         Ok(()) => true,
         Err(e) => {
             eprintln!(
@@ -389,11 +490,13 @@ pub fn emit_zuul_return_or_report(
     }
 }
 
-/// Write violations to a zuul_return.yaml file (create or merge).
+/// Write violations to a zuul_return.yaml file (create or merge). With
+/// `include_help`, each comment's help text is appended to its message.
 pub fn write_zuul_return(
     output_path: &Path,
     file_comments: HashMap<String, Vec<Violation>>,
     warnings: Vec<String>,
+    include_help: bool,
 ) -> anyhow::Result<()> {
     let mut zuul_data: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
 
@@ -409,6 +512,7 @@ pub fn write_zuul_return(
                         // Always drop the key (it is `null` when there is no
                         // help); append string help to the message.
                         let help = c.as_object_mut().and_then(|obj| obj.remove("help"));
+                        let help = help.filter(|_| include_help);
                         if let Some(help) = help.as_ref().and_then(|h| h.as_str()) {
                             if let Some(msg) = c.get_mut("message") {
                                 if let Some(s) = msg.as_str() {
@@ -538,7 +642,11 @@ pub fn format_fix_hint(args: &[String], include_unsafe_fixes: bool) -> String {
 // ---------------------------------------------------------------------------
 
 /// Concise single-line renderer: `file:line:col: level[RULE] message`.
-fn print_violations_concise(reported: &HashMap<String, Vec<Violation>>, pal: &theme::Palette) {
+fn print_violations_concise(
+    reported: &HashMap<String, Vec<Violation>>,
+    hidden: Hidden,
+    pal: &theme::Palette,
+) {
     let mut err = BufWriter::new(std::io::stderr().lock());
     let mut paths: Vec<&String> = reported.keys().collect();
     paths.sort();
@@ -576,6 +684,9 @@ fn print_violations_concise(reported: &HashMap<String, Vec<Violation>>, pal: &th
                 "{file_path}:{line}:{col}: {level_str}{code_str}{fix_tag} {msg}"
             );
         }
+    }
+    if let Some(line) = hidden.summary().filter(|_| !theme::is_quiet()) {
+        let _ = writeln!(err, "{line}");
     }
     let _ = err.flush();
 }
@@ -1013,6 +1124,10 @@ mod tests {
         ])
     }
 
+    fn zuul_defaults() -> ZuulOutputConfig {
+        ZuulOutputConfig::default()
+    }
+
     fn changed(files: &[&str]) -> ChangedFiles {
         ChangedFiles {
             files: files.iter().map(|f| (*f).to_owned()).collect(),
@@ -1028,7 +1143,13 @@ mod tests {
     fn zuul_routes_changed_files_to_comments_and_the_rest_to_warnings() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("zuul_return.yaml");
-        emit_zuul_return(&out, &zuul_reported(), &changed(&["changed.py"])).unwrap();
+        emit_zuul_return(
+            &out,
+            &zuul_reported(),
+            &changed(&["changed.py"]),
+            &zuul_defaults(),
+        )
+        .unwrap();
 
         let zuul = read_zuul(&out);
         let comments = &zuul["file_comments"];
@@ -1046,7 +1167,7 @@ mod tests {
     fn zuul_without_changed_files_only_warns() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("nested/dir/zuul_return.yaml");
-        emit_zuul_return(&out, &zuul_reported(), &changed(&[])).unwrap();
+        emit_zuul_return(&out, &zuul_reported(), &changed(&[]), &zuul_defaults()).unwrap();
 
         let zuul = read_zuul(&out);
         assert!(zuul.get("file_comments").is_none());
@@ -1062,7 +1183,13 @@ mod tests {
             "data:\n  other: keep\n  zuul:\n    warnings: [stale]\n    extra: keep\n",
         )
         .unwrap();
-        emit_zuul_return(&out, &zuul_reported(), &changed(&["changed.py"])).unwrap();
+        emit_zuul_return(
+            &out,
+            &zuul_reported(),
+            &changed(&["changed.py"]),
+            &zuul_defaults(),
+        )
+        .unwrap();
 
         let yaml: serde_json::Value =
             serde_yaml::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
@@ -1078,7 +1205,7 @@ mod tests {
     fn zuul_with_no_violations_writes_an_empty_zuul_table() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("zuul_return.yaml");
-        emit_zuul_return(&out, &HashMap::new(), &changed(&[])).unwrap();
+        emit_zuul_return(&out, &HashMap::new(), &changed(&[]), &zuul_defaults()).unwrap();
         assert_eq!(read_zuul(&out), serde_json::json!({}));
     }
 
@@ -1087,7 +1214,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("zuul_return.yaml");
         std::fs::write(&out, "data: 3\n").unwrap();
-        assert!(emit_zuul_return(&out, &zuul_reported(), &changed(&[])).is_err());
+        assert!(emit_zuul_return(&out, &zuul_reported(), &changed(&[]), &zuul_defaults()).is_err());
     }
 
     #[test]
@@ -1095,7 +1222,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("zuul_return.yaml");
         std::fs::write(&out, "data:\n  zuul: 3\n").unwrap();
-        assert!(emit_zuul_return(&out, &zuul_reported(), &changed(&[])).is_err());
+        assert!(emit_zuul_return(&out, &zuul_reported(), &changed(&[]), &zuul_defaults()).is_err());
     }
 
     #[test]
@@ -1105,13 +1232,15 @@ mod tests {
         assert!(emit_zuul_return_or_report(
             &ok,
             &zuul_reported(),
-            &changed(&[])
+            &changed(&[]),
+            &zuul_defaults()
         ));
         // A directory can't be written as a file.
         assert!(!emit_zuul_return_or_report(
             dir.path(),
             &zuul_reported(),
-            &changed(&[])
+            &changed(&[]),
+            &zuul_defaults()
         ));
     }
 
@@ -1121,7 +1250,7 @@ mod tests {
             "a.py".to_owned(),
             vec![viol("a.py", 1, 0, "KIS001", Level::Error, "m")],
         )]);
-        print_violations(&reported, OutputFormat::Zuul, &[]);
+        print_violations(&reported, Hidden::default(), OutputFormat::Zuul, &[]);
         assert_eq!(
             exit_code_for(&reported, &changed(&[]), Level::Error, Level::Error),
             1
@@ -1669,7 +1798,7 @@ mod tests {
     fn zuul_writes_file_comments_and_warnings() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("nested/zuul_return.yaml");
-        write_zuul_return(&out, sample(), vec!["heads up".into()]).unwrap();
+        write_zuul_return(&out, sample(), vec!["heads up".into()], true).unwrap();
 
         let doc = read_yaml(&out);
         let zuul = &doc["data"]["zuul"];
@@ -1687,7 +1816,7 @@ mod tests {
         let out = dir.path().join("zuul_return.yaml");
         let mut v = viol("x.py", 1, 0, "KIS001", Level::Error, "msg");
         v.help = Some("do this".into());
-        write_zuul_return(&out, reported(&[("x.py", v)]), vec![]).unwrap();
+        write_zuul_return(&out, reported(&[("x.py", v)]), vec![], true).unwrap();
 
         let c = &read_yaml(&out)["data"]["zuul"]["file_comments"]["x.py"][0];
         assert_eq!(c["message"], "KIS001: msg do this");
@@ -1700,7 +1829,7 @@ mod tests {
         // into the Zuul file.
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("zuul_return.yaml");
-        write_zuul_return(&out, sample(), vec![]).unwrap();
+        write_zuul_return(&out, sample(), vec![], true).unwrap();
         let c = &read_yaml(&out)["data"]["zuul"]["file_comments"]["src/b.py"][0];
         assert!(c.get("help").is_none(), "got: {c}");
         assert_eq!(c["message"], "KPT002: pattern hit", "message unchanged");
@@ -1718,7 +1847,7 @@ mod tests {
         )
         .unwrap();
 
-        write_zuul_return(&out, sample(), vec![]).unwrap();
+        write_zuul_return(&out, sample(), vec![], true).unwrap();
 
         let doc = read_yaml(&out);
         assert_eq!(doc["top"], "keep", "unrelated top-level key preserved");
@@ -1744,12 +1873,151 @@ mod tests {
         )
         .unwrap();
 
-        write_zuul_return(&out, HashMap::new(), vec![]).unwrap();
+        write_zuul_return(&out, HashMap::new(), vec![], true).unwrap();
 
         let doc = read_yaml(&out);
         assert!(doc["data"]["zuul"]["file_comments"]
             .as_object()
             .unwrap()
             .contains_key("old.py"));
+    }
+
+    // ── Output filter ──────────────────────────────────────────────────────
+
+    #[test]
+    fn visible_drops_hidden_violations_and_emptied_files() {
+        let all = reported(&[
+            ("a.py", viol("a.py", 1, 0, "KIS001", Level::Error, "e")),
+            ("a.py", viol("a.py", 2, 0, "KIS001", Level::Warning, "w")),
+            ("b.py", viol("b.py", 1, 0, "KNQ001", Level::Error, "e")),
+            ("c.py", viol("c.py", 1, 0, "KPT001", Level::Warning, "w")),
+        ]);
+        let filter = OutputFilter {
+            show_level: Level::Error,
+            hide: vec!["KNQ".to_owned()],
+        };
+        let (shown, hidden) = visible(&all, &filter);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown["a.py"].len(), 1);
+        assert_eq!(shown["a.py"][0].level, Level::Error);
+        assert_eq!(
+            hidden,
+            Hidden {
+                errors: 1,
+                warnings: 2
+            }
+        );
+
+        let (shown, hidden) = visible(&all, &OutputFilter::default());
+        assert_eq!(shown.len(), all.len());
+        assert_eq!(shown["a.py"].len(), 2);
+        assert_eq!(hidden, Hidden::default());
+    }
+
+    #[test]
+    fn hidden_summary_counts_by_severity() {
+        let summary = |errors, warnings| Hidden { errors, warnings }.summary();
+        assert_eq!(summary(0, 0), None);
+        assert_eq!(
+            summary(0, 1).as_deref(),
+            Some("1 warning hidden by output settings.")
+        );
+        assert_eq!(
+            summary(2, 0).as_deref(),
+            Some("2 errors hidden by output settings.")
+        );
+        assert_eq!(
+            summary(1, 3).as_deref(),
+            Some("1 error and 3 warnings hidden by output settings.")
+        );
+    }
+
+    // ── Zuul options ───────────────────────────────────────────────────────
+
+    fn zuul_with(options: ZuulOutputConfig, changed_files: &[&str]) -> serde_json::Value {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("zuul_return.yaml");
+        emit_zuul_return(&out, &zuul_reported(), &changed(changed_files), &options).unwrap();
+        read_zuul(&out)
+    }
+
+    #[test]
+    fn zuul_file_comments_can_be_turned_off() {
+        let zuul = zuul_with(
+            ZuulOutputConfig {
+                file_comments: false,
+                ..zuul_defaults()
+            },
+            &["changed.py"],
+        );
+        assert!(zuul.get("file_comments").is_none(), "{zuul}");
+        // Changed files don't move to the warnings.
+        assert_eq!(zuul["warnings"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn zuul_warnings_can_be_summarised_or_left_out() {
+        let summary = zuul_with(
+            ZuulOutputConfig {
+                warnings: ZuulWarnings::Summary,
+                ..zuul_defaults()
+            },
+            &["changed.py"],
+        );
+        assert_eq!(
+            summary["warnings"],
+            serde_json::json!(["konform: 2 violations in 1 unchanged file."])
+        );
+        assert_eq!(summary["file_comments"]["changed.py"][0]["line"], 3);
+
+        let none = zuul_with(
+            ZuulOutputConfig {
+                warnings: ZuulWarnings::None,
+                ..zuul_defaults()
+            },
+            &[],
+        );
+        assert_eq!(none, serde_json::json!({}));
+    }
+
+    #[test]
+    fn zuul_max_warnings_caps_the_list() {
+        let zuul = zuul_with(
+            ZuulOutputConfig {
+                max_warnings: 1,
+                ..zuul_defaults()
+            },
+            &[],
+        );
+        assert_eq!(
+            zuul["warnings"],
+            serde_json::json!([
+                "changed.py:3: bad import",
+                "konform: 2 more violations in unchanged files not shown."
+            ])
+        );
+        // A cap the list stays under changes nothing.
+        let zuul = zuul_with(
+            ZuulOutputConfig {
+                max_warnings: 3,
+                ..zuul_defaults()
+            },
+            &[],
+        );
+        assert_eq!(zuul["warnings"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn zuul_help_can_be_left_out() {
+        let zuul = zuul_with(
+            ZuulOutputConfig {
+                include_help: false,
+                ..zuul_defaults()
+            },
+            &["changed.py"],
+        );
+        let comment = &zuul["file_comments"]["changed.py"][0];
+        assert_eq!(comment["message"], "bad import");
+        assert!(comment.get("help").is_none());
     }
 }

@@ -1491,3 +1491,95 @@ fn lint_level_from_the_config_sets_the_exit_threshold() {
     run(&strict, &[]).code(1);
     run(&strict, &["--level", "error"]).code(0);
 }
+
+/// Like [`warning_dir`], with a second warning in `lib.py`.
+fn mixed_dir(extra: &str) -> tempfile::TempDir {
+    let dir = warning_dir(extra);
+    std::fs::write(dir.path().join("lib.py"), "from os.path import join\n").unwrap();
+    dir
+}
+
+fn check_in(dir: &tempfile::TempDir, args: &[&str]) -> assert_cmd::assert::Assert {
+    Command::cargo_bin("konform")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["check", "--no-cache"])
+        .args(args)
+        .assert()
+}
+
+/// `--show-level error` hides warnings in every format, says so in the
+/// human-readable ones, and leaves the exit code alone.
+#[test]
+fn show_level_hides_warnings_without_changing_the_exit_code() {
+    let dir = warning_dir("[lint]\nlevel = \"warning\"\n");
+    for format in ["full", "concise"] {
+        check_in(
+            &dir,
+            &["--show-level", "error", "--output-format", format, "app.py"],
+        )
+        .code(1)
+        .stderr(contains("app.py:1").not())
+        .stderr(contains("1 warning hidden by output settings."));
+    }
+    for format in ["json", "github"] {
+        check_in(
+            &dir,
+            &["--show-level", "error", "--output-format", format, "app.py"],
+        )
+        .code(1)
+        .stdout(contains("app.py").not());
+    }
+    // Without the filter the warning is shown.
+    check_in(&dir, &["--output-format", "github", "app.py"])
+        .code(1)
+        .stdout(contains("::warning file=app.py"));
+}
+
+/// `[output]` in the config filters too, and `--show-level` overrides it.
+#[test]
+fn output_table_in_the_config_filters_and_the_cli_overrides_it() {
+    let dir = mixed_dir("[output]\nshow-level = \"error\"\n");
+    check_in(&dir, &["--output-format", "concise", "app.py"])
+        .code(0)
+        .stderr(contains("1 warning hidden by output settings."));
+    check_in(
+        &dir,
+        &[
+            "--output-format",
+            "concise",
+            "--show-level",
+            "warning",
+            "app.py",
+        ],
+    )
+    .code(0)
+    .stderr(contains("app.py:1:1: warning[KIS001]"));
+}
+
+/// `output.zuul.path` is relative to the config file; `--output-path` wins.
+#[test]
+fn zuul_path_comes_from_the_config_unless_given_on_the_cli() {
+    let dir = mixed_dir(
+        "[output]\nformat = \"zuul\"\n[output.zuul]\npath = \"ci/zuul.yaml\"\nwarnings = \"summary\"\n",
+    );
+    check_in(&dir, &["app.py", "lib.py"]).code(0);
+    let yaml = std::fs::read_to_string(dir.path().join("ci/zuul.yaml")).unwrap();
+    assert!(
+        yaml.contains("konform: 2 violations in 2 unchanged files."),
+        "{yaml}"
+    );
+    assert!(!dir.path().join("tmp/zuul/zuul_return.yaml").exists());
+
+    check_in(&dir, &["--output-path", "other.yaml", "app.py"]).code(0);
+    assert!(dir.path().join("other.yaml").is_file());
+}
+
+/// A typo in `[output]` stops the run instead of being ignored.
+#[test]
+fn unknown_output_settings_are_an_error() {
+    let dir = warning_dir("[output]\nshow_level = \"error\"\n");
+    check_in(&dir, &["app.py"])
+        .code(2)
+        .stderr(contains("unknown field `show_level`"));
+}

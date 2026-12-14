@@ -253,8 +253,16 @@ pub struct CheckArgs {
     /// Output serialisation format for violations.
     ///
     /// `json` writes a JSON array to stdout; all other formats write to stderr.
-    #[arg(long, value_enum, default_value = "full")]
-    pub output_format: OutputFormat,
+    /// Defaults to `output.format` in the config file, else `full`.
+    #[arg(long, value_enum)]
+    pub output_format: Option<OutputFormat>,
+
+    /// Show only violations at or above this severity.
+    ///
+    /// Overrides `show-level` in `[output]` and the format's own table. It
+    /// changes only what is shown: the exit code still follows `--level`.
+    #[arg(long, value_parser = parse_level)]
+    pub show_level: Option<Level>,
 
     /// Show violation counts grouped by rule code after the summary.
     #[arg(long, default_value_t = false)]
@@ -351,12 +359,10 @@ pub struct CheckArgs {
     /// Existing content is preserved; only `data.zuul.file_comments` and
     /// `data.zuul.warnings` are replaced. Violations in changed files become
     /// file comments, all others warnings. Ignored for other output formats.
-    #[arg(
-        long,
-        default_value = "tmp/zuul/zuul_return.yaml",
-        help_heading = "Miscellaneous"
-    )]
-    pub output_path: PathBuf,
+    /// Defaults to `output.zuul.path` in the config file, else
+    /// `tmp/zuul/zuul_return.yaml`.
+    #[arg(long, help_heading = "Miscellaneous")]
+    pub output_path: Option<PathBuf>,
 }
 
 // ---------------------------------------------------------------------------

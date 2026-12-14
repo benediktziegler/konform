@@ -41,10 +41,30 @@ Patterns are loaded from the first available source:
 
 1. Inline `[[tool.konform.lint.user-defined-patterns.rules]]` in the config file.
 2. `rules_file = "path"` in `[tool.konform.lint.user-defined-patterns]`.
-3. `konform_patterns.toml`, auto-discovered next to the config file.
-4. `konform_patterns.yaml` (legacy fallback).
+3. `[[patterns]]` in `konform_rules.toml`, auto-discovered next to the config file.
+4. `konform_patterns.toml`, auto-discovered next to the config file.
+5. `konform_patterns.yaml` (legacy fallback).
 
 A standalone file uses plain `[[rules]]` tables.
+
+## Keeping patterns in konform_rules.toml
+
+Patterns can share one file with the [structural rules](kst.md): put them in `[[patterns]]` tables of `konform_rules.toml`, next to its KST `[[rules]]`.
+
+```toml
+# konform_rules.toml
+[[patterns]]
+id      = "KPT001"
+message = "Use the project logger instead of bare print()."
+pattern = '^\s*print\s*\('
+
+[[rules]]
+id      = "KST001"
+message = "Do not use assert inside a pytest fixture."
+match   = { kind = "assert", inside = { decorated_with = "pytest.fixture" } }
+```
+
+Only the first available source is used; sources are never merged. Once `konform_rules.toml` has a `[[patterns]]` array, `konform_patterns.toml` and `konform_patterns.yaml` are ignored, with a warning. Inline patterns and `rules_file` still take precedence over it. `rules_file` may also name a file with `[[patterns]]`, such as a `konform_rules.toml` elsewhere. The `level` default and the other options stay in `[tool.konform.lint.user-defined-patterns]`.
 
 ## Pattern entry fields
 

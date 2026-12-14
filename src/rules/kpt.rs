@@ -8,9 +8,13 @@
 //!    `pyproject.toml` / `konform.toml`.
 //! 2. **Explicit file** referenced by `rules_file = "path"` in
 //!    `[tool.konform.lint.user-defined-patterns]`  (`.toml` or `.yaml`).
-//! 3. **Auto-discovered** `konform_patterns.toml` next to the config file.
-//! 4. **Auto-discovered** `konform_patterns.yaml` (legacy / migration compat).
-//! 5. **No patterns**: the rule runs but emits zero violations.
+//!    A file with a `[[patterns]]` array (e.g. `konform_rules.toml`) is read
+//!    from that array; otherwise from `[[rules]]`.
+//! 3. **Auto-discovered** `[[patterns]]` in `konform_rules.toml` next to the
+//!    config file, so KPT patterns can live with the KST structural rules.
+//! 4. **Auto-discovered** `konform_patterns.toml` next to the config file.
+//! 5. **Auto-discovered** `konform_patterns.yaml` (legacy / migration compat).
+//! 6. **No patterns**: the rule runs but emits zero violations.
 //!
 //! Each pattern entry carries:
 //! * `id`:         violation code used in output and `# noqa` suppression
@@ -118,6 +122,16 @@ struct PatternFile {
     #[serde(default)]
     rules: Vec<RawPattern>,
 }
+
+/// A file that keeps patterns under `[[patterns]]`, next to other content
+/// such as the KST `[[rules]]` of `konform_rules.toml`.
+#[derive(Debug, Deserialize)]
+struct SharedPatternFile {
+    patterns: Option<Vec<RawPattern>>,
+}
+
+/// File name of the KST rules file, which may also hold `[[patterns]]`.
+const SHARED_RULES_FILE: &str = "konform_rules.toml";
 
 // ---------------------------------------------------------------------------
 // Compiled pattern
@@ -558,9 +572,33 @@ impl Rule for KptRule {
                         Patterns are loaded from the first available source:\n\n\
                         1. Inline `[[tool.konform.lint.user-defined-patterns.rules]]` in the config file.\n\
                         2. `rules_file = \"path\"` in `[tool.konform.lint.user-defined-patterns]`.\n\
-                        3. `konform_patterns.toml`, auto-discovered next to the config file.\n\
-                        4. `konform_patterns.yaml` (legacy fallback).\n\n\
+                        3. `[[patterns]]` in `konform_rules.toml`, auto-discovered next to the config file.\n\
+                        4. `konform_patterns.toml`, auto-discovered next to the config file.\n\
+                        5. `konform_patterns.yaml` (legacy fallback).\n\n\
                         A standalone file uses plain `[[rules]]` tables.",
+                },
+                DocSection {
+                    title: "Keeping patterns in konform_rules.toml",
+                    body: "Patterns can share one file with the [structural rules](kst.md): put them \
+                        in `[[patterns]]` tables of `konform_rules.toml`, next to its KST `[[rules]]`.\n\n\
+                        ```toml\n\
+                        # konform_rules.toml\n\
+                        [[patterns]]\n\
+                        id      = \"KPT001\"\n\
+                        message = \"Use the project logger instead of bare print().\"\n\
+                        pattern = '^\\s*print\\s*\\('\n\
+                        \n\
+                        [[rules]]\n\
+                        id      = \"KST001\"\n\
+                        message = \"Do not use assert inside a pytest fixture.\"\n\
+                        match   = { kind = \"assert\", inside = { decorated_with = \"pytest.fixture\" } }\n\
+                        ```\n\n\
+                        Only the first available source is used; sources are never merged. Once \
+                        `konform_rules.toml` has a `[[patterns]]` array, `konform_patterns.toml` and \
+                        `konform_patterns.yaml` are ignored, with a warning. Inline patterns and \
+                        `rules_file` still take precedence over it. `rules_file` may also name a file \
+                        with `[[patterns]]`, such as a `konform_rules.toml` elsewhere. The `level` \
+                        default and the other options stay in `[tool.konform.lint.user-defined-patterns]`.",
                 },
                 DocSection {
                     title: "Pattern entry fields",
@@ -683,7 +721,7 @@ fn parse_default_level(cfg: &toml::Value) -> Level {
         .unwrap_or(Level::Warning)
 }
 
-/// Load patterns using the four-source priority order.
+/// Load patterns from the first available source, in priority order.
 fn load_patterns(
     cfg: &toml::Value,
     config_dir: Option<&Path>,
@@ -708,20 +746,49 @@ fn load_patterns(
         }
     }
 
-    // ── Sources 3 & 4: auto-discover next to the config file ──────────────
-    if let Some(dir) = config_dir {
-        for name in ["konform_patterns.toml", "konform_patterns.yaml"] {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                if let Some(patterns) = load_from_file(&candidate, default_level) {
-                    return patterns;
+    let Some(dir) = config_dir else {
+        return vec![];
+    };
+
+    // ── Source 3: [[patterns]] in konform_rules.toml ──────────────────────
+    let shared = dir.join(SHARED_RULES_FILE);
+    if shared.is_file() {
+        if let Some(raws) = read_shared_patterns(&shared) {
+            for name in ["konform_patterns.toml", "konform_patterns.yaml"] {
+                if dir.join(name).is_file() {
+                    eprintln!(
+                        "konform: ignoring {name}: patterns are defined in {SHARED_RULES_FILE}"
+                    );
                 }
+            }
+            return compile_patterns(raws, default_level, &shared.display().to_string());
+        }
+    }
+
+    // ── Sources 4 & 5: auto-discover konform_patterns.* ───────────────────
+    for name in ["konform_patterns.toml", "konform_patterns.yaml"] {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            if let Some(patterns) = load_from_file(&candidate, default_level) {
+                return patterns;
             }
         }
     }
 
-    // ── Source 5: no patterns ─────────────────────────────────────────────
+    // ── Source 6: no patterns ─────────────────────────────────────────────
     vec![]
+}
+
+/// The `[[patterns]]` array of a TOML file, if it has one.
+fn read_shared_patterns(path: &Path) -> Option<Vec<RawPattern>> {
+    let content = std::fs::read_to_string(path).ok()?;
+    match toml::from_str::<SharedPatternFile>(&content) {
+        Ok(file) => file.patterns,
+        Err(e) => {
+            eprintln!("konform: cannot load patterns from {}: {e}", path.display());
+            None
+        }
+    }
 }
 
 pub(super) fn resolve_path(file_path: &str, config_dir: Option<&Path>) -> PathBuf {
@@ -737,15 +804,24 @@ pub(super) fn resolve_path(file_path: &str, config_dir: Option<&Path>) -> PathBu
 
 const INLINE_SOURCE: &str = "inline config";
 
+/// Patterns from a standalone file: its `[[patterns]]` array when it has
+/// one (so `konform_rules.toml` can be named in `rules_file`), otherwise
+/// its `[[rules]]` array.
 fn load_from_file(path: &Path, default_level: Level) -> Option<Vec<CompiledPattern>> {
     let content = std::fs::read_to_string(path).ok()?;
-    let pf: PatternFile = if path.extension().is_some_and(|e| e == "yaml" || e == "yml") {
-        serde_yaml::from_str(&content).ok()?
+    let is_yaml = path.extension().is_some_and(|e| e == "yaml" || e == "yml");
+    let shared = if is_yaml {
+        serde_yaml::from_str::<SharedPatternFile>(&content).ok()
     } else {
-        toml::from_str(&content).ok()?
+        toml::from_str::<SharedPatternFile>(&content).ok()
+    };
+    let raws = match shared.and_then(|f| f.patterns) {
+        Some(raws) => raws,
+        None if is_yaml => serde_yaml::from_str::<PatternFile>(&content).ok()?.rules,
+        None => toml::from_str::<PatternFile>(&content).ok()?.rules,
     };
     Some(compile_patterns(
-        pf.rules,
+        raws,
         default_level,
         &path.display().to_string(),
     ))
@@ -1473,6 +1549,121 @@ pattern = 'print\('
             1,
             "should load patterns from konform_patterns.toml"
         );
+    }
+
+    const SHARED_FILE: &str = r#"
+[[rules]]
+id      = "KST001"
+message = "No asserts."
+match   = { kind = "assert" }
+
+[[patterns]]
+id      = "KPT010"
+message = "No bare print."
+pattern = 'print\('
+"#;
+
+    #[test]
+    fn loads_patterns_from_konform_rules_toml() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("konform_rules.toml"), SHARED_FILE).unwrap();
+        let rule = KptRule::new(Some(tmp.path().to_path_buf()));
+        let cfg = toml::Value::Table(toml::map::Map::new());
+        let v = rule.check(&ctx("print('x')\n"), &cfg);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].rule, "KPT010");
+    }
+
+    #[test]
+    fn konform_rules_toml_patterns_win_over_konform_patterns_toml() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("konform_rules.toml"), SHARED_FILE).unwrap();
+        std::fs::write(
+            tmp.path().join("konform_patterns.toml"),
+            "[[rules]]\nid = \"KPT099\"\nmessage = \"old\"\npattern = 'print'\n",
+        )
+        .unwrap();
+        let rule = KptRule::new(Some(tmp.path().to_path_buf()));
+        let cfg = toml::Value::Table(toml::map::Map::new());
+        let codes = rule.codes(&cfg);
+        assert_eq!(codes, ["KPT010"]);
+    }
+
+    #[test]
+    fn konform_rules_toml_without_patterns_falls_back_to_konform_patterns_toml() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("konform_rules.toml"),
+            "[[rules]]\nid = \"KST001\"\nmessage = \"m\"\nmatch = { kind = \"assert\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("konform_patterns.toml"),
+            "[[rules]]\nid = \"KPT099\"\nmessage = \"old\"\npattern = 'print'\n",
+        )
+        .unwrap();
+        let rule = KptRule::new(Some(tmp.path().to_path_buf()));
+        let cfg = toml::Value::Table(toml::map::Map::new());
+        assert_eq!(rule.codes(&cfg), ["KPT099"]);
+    }
+
+    #[test]
+    fn inline_patterns_win_over_konform_rules_toml() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("konform_rules.toml"), SHARED_FILE).unwrap();
+        let rule = KptRule::new(Some(tmp.path().to_path_buf()));
+        let cfg = cfg_with_rules("[[rules]]\nid = \"KPT001\"\nmessage = \"m\"\npattern = 'x'\n");
+        assert_eq!(rule.codes(&cfg), ["KPT001"]);
+    }
+
+    #[test]
+    fn rules_file_reads_patterns_array_of_a_shared_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shared = tmp.path().join("lint").join("konform_rules.toml");
+        std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        std::fs::write(&shared, SHARED_FILE).unwrap();
+        let rule = KptRule::new(Some(tmp.path().to_path_buf()));
+        let mut cfg_map = toml::map::Map::new();
+        cfg_map.insert(
+            "rules_file".into(),
+            toml::Value::String("lint/konform_rules.toml".into()),
+        );
+        assert_eq!(rule.codes(&toml::Value::Table(cfg_map)), ["KPT010"]);
+    }
+
+    #[test]
+    fn schema_pattern_properties_match_the_pattern_format() {
+        let schema = crate::rules::kst::rules_schema();
+        let props = schema["$defs"]["pattern"]["properties"]
+            .as_object()
+            .unwrap();
+        let sample = r#"
+[[patterns]]
+id = "KPT001"
+message = "m"
+pattern = ["a", "b"]
+files = ["*.py"]
+level = "error"
+help = "h"
+multiline = false
+replacement = "c"
+sub_rules = [{ pattern = "a", message = "m", help = "h" }]
+"#;
+        let value: toml::Value = toml::from_str(sample).unwrap();
+        let entry = value["patterns"][0].as_table().unwrap();
+        let mut a: Vec<&String> = props.keys().collect();
+        let mut b: Vec<&String> = entry.keys().collect();
+        a.sort();
+        b.sort();
+        assert_eq!(a, b, "schema must list every pattern field");
+        let file: SharedPatternFile = toml::from_str(sample).unwrap();
+        assert_eq!(file.patterns.unwrap().len(), 1);
+        let sub_props = props["sub_rules"]["items"]["properties"]
+            .as_object()
+            .unwrap();
+        let mut a: Vec<&String> = sub_props.keys().collect();
+        a.sort();
+        assert_eq!(a, ["help", "message", "pattern"]);
     }
 
     #[test]

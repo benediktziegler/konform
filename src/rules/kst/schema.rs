@@ -25,13 +25,47 @@ pub fn rules_schema() -> Value {
     ]);
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "konform structural rules (KST)",
+        "title": "konform rules file (KST structural rules, KPT patterns)",
         "type": "object",
         "additionalProperties": false,
         "properties": {
-            "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } }
+            "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } },
+            "patterns": {
+                "type": "array",
+                "description": "KPT user-defined patterns (see the user-defined-patterns docs).",
+                "items": { "$ref": "#/$defs/pattern" }
+            }
         },
         "$defs": {
+            "pattern": {
+                "type": "object",
+                "required": ["id", "message", "pattern"],
+                "properties": {
+                    "id": { "type": "string", "description": "Code shown in output and used for `# noqa`." },
+                    "message": { "type": "string" },
+                    "pattern": {
+                        "oneOf": names,
+                        "description": "Regex, or a list of regexes (any match fires)."
+                    },
+                    "files": { "type": "array", "items": { "type": "string" } },
+                    "level": { "enum": ["error", "warning"] },
+                    "help": { "type": "string" },
+                    "multiline": { "type": "boolean" },
+                    "replacement": { "type": "string" },
+                    "sub_rules": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["pattern", "message"],
+                            "properties": {
+                                "pattern": { "oneOf": names },
+                                "message": { "type": "string" },
+                                "help": { "type": "string" }
+                            }
+                        }
+                    }
+                }
+            },
             "rule": {
                 "type": "object",
                 "additionalProperties": false,

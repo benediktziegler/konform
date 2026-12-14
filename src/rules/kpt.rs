@@ -573,7 +573,7 @@ impl Rule for KptRule {
                         1. Inline `[[tool.konform.lint.user-defined-patterns.rules]]` in the config file.\n\
                         2. `rules_file` in `[tool.konform.lint.user-defined-patterns]`, or the top-level `rules-file` in `[tool.konform]`.\n\
                         3. `[[patterns]]` in `konform_rules.toml`, auto-discovered next to the config file.\n\
-                        4. `konform_patterns.toml` / `konform_patterns.yaml` (deprecated; see `konform migrate`).",
+                        4. `konform_patterns.toml` / `konform_patterns.yaml` (deprecated, removed in 1.0; see `konform migrate`).",
                 },
                 DocSection {
                     title: "One rules file",
@@ -775,8 +775,8 @@ fn load_patterns(
         if candidate.is_file() {
             if let Some(patterns) = load_from_file(&candidate, default_level) {
                 eprintln!(
-                    "konform: {name} is deprecated: run `konform migrate` to move its \
-                     patterns into {SHARED_RULES_FILE}"
+                    "konform: {name} is deprecated and will be removed in 1.0: run \
+                     `konform migrate` to move its patterns into {SHARED_RULES_FILE}"
                 );
                 return patterns;
             }

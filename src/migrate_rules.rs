@@ -196,4 +196,40 @@ mod tests {
         );
         assert!(plan(dir.path(), None).unwrap_err().contains("already has"));
     }
+
+    #[test]
+    fn rejects_a_non_toml_target() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "konform_patterns.toml",
+            "[[rules]]\nid = \"K\"\nmessage = \"m\"\npattern = 'x'\n",
+        );
+        let err = plan(dir.path(), Some("rules.yaml")).unwrap_err();
+        assert!(err.contains("not a .toml file"), "{err}");
+    }
+
+    #[test]
+    fn rejects_a_legacy_file_without_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "konform_patterns.toml", "# empty\n");
+        assert!(plan(dir.path(), None).unwrap_err().contains("no [[rules]]"));
+        std::fs::remove_file(dir.path().join("konform_patterns.toml")).unwrap();
+        write(dir.path(), "konform_patterns.yaml", "other: 1\n");
+        assert!(plan(dir.path(), None).unwrap_err().contains("no `rules`"));
+    }
+
+    #[test]
+    fn rejects_invalid_toml_in_either_file() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "konform_patterns.toml", "[[rules\n");
+        assert!(plan(dir.path(), None).is_err());
+        write(
+            dir.path(),
+            "konform_patterns.toml",
+            "[[rules]]\nid = \"K\"\nmessage = \"m\"\npattern = 'x'\n",
+        );
+        write(dir.path(), "konform_rules.toml", "[[rules\n");
+        assert!(plan(dir.path(), None).unwrap_err().contains("invalid TOML"));
+    }
 }

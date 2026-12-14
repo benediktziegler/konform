@@ -1626,6 +1626,39 @@ pattern = 'print\('
     }
 
     #[test]
+    fn broken_konform_rules_toml_falls_back_to_konform_patterns_toml() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("konform_rules.toml"), "[[rules\n").unwrap();
+        std::fs::write(
+            tmp.path().join("konform_patterns.toml"),
+            "[[rules]]\nid = \"KPT099\"\nmessage = \"m\"\npattern = 'x'\n",
+        )
+        .unwrap();
+        let rule = KptRule::new(Some(tmp.path().to_path_buf()));
+        assert_eq!(
+            rule.codes(&toml::Value::Table(toml::map::Map::new())),
+            ["KPT099"]
+        );
+    }
+
+    #[test]
+    fn rules_file_reads_patterns_from_a_yaml_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("shared.yaml"),
+            "patterns:\n  - id: KPT042\n    message: m\n    pattern: 'x'\n",
+        )
+        .unwrap();
+        let rule = KptRule::new(Some(tmp.path().to_path_buf()));
+        let mut cfg_map = toml::map::Map::new();
+        cfg_map.insert(
+            "rules_file".into(),
+            toml::Value::String("shared.yaml".into()),
+        );
+        assert_eq!(rule.codes(&toml::Value::Table(cfg_map)), ["KPT042"]);
+    }
+
+    #[test]
     fn rules_file_reads_patterns_array_of_a_shared_file() {
         let tmp = tempfile::tempdir().unwrap();
         let shared = tmp.path().join("lint").join("konform_rules.toml");

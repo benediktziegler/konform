@@ -1081,3 +1081,25 @@ fn rules_file_setting_names_the_single_rules_file() {
         .stderr(contains("KPT001"))
         .stderr(contains("KST001"));
 }
+
+#[test]
+fn migrate_reports_errors_and_exits_2() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("konform.toml"), "").unwrap();
+    std::fs::write(
+        dir.path().join("konform_rules.toml"),
+        "[[patterns]]\nid = \"KPT002\"\nmessage = \"m\"\npattern = 'y'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("konform_patterns.toml"),
+        "[[rules]]\nid = \"KPT001\"\nmessage = \"m\"\npattern = 'x'\n",
+    )
+    .unwrap();
+    konform(dir.path())
+        .arg("migrate")
+        .assert()
+        .code(2)
+        .stderr(contains("already has [[patterns]]"));
+    assert!(dir.path().join("konform_patterns.toml").is_file());
+}

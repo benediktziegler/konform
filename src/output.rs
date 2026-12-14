@@ -2020,4 +2020,30 @@ mod tests {
         assert_eq!(comment["message"], "bad import");
         assert!(comment.get("help").is_none());
     }
+
+    #[test]
+    fn full_and_concise_report_hidden_violations_next_to_shown_ones() {
+        // Both write to stderr; this runs the summary paths for shown and
+        // hidden violations together.
+        let hidden = Hidden {
+            errors: 0,
+            warnings: 2,
+        };
+        for format in [OutputFormat::Full, OutputFormat::Concise] {
+            print_violations(&sample(), hidden, format, &[]);
+        }
+    }
+
+    #[test]
+    fn zuul_summary_without_unchanged_files_writes_no_warnings() {
+        let zuul = zuul_with(
+            ZuulOutputConfig {
+                warnings: ZuulWarnings::Summary,
+                ..zuul_defaults()
+            },
+            &["changed.py", "other.py"],
+        );
+        assert!(zuul.get("warnings").is_none(), "{zuul}");
+        assert_eq!(zuul["file_comments"].as_object().unwrap().len(), 2);
+    }
 }

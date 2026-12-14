@@ -1890,4 +1890,47 @@ mod tests {
             assert_eq!(cfg.errors.len(), 1, "{content}: {:?}", cfg.errors);
         }
     }
+
+    #[test]
+    fn every_format_reads_its_own_table() {
+        let level = Some(Level::Error);
+        let table = FormatOutputConfig {
+            show_level: level,
+            hide: None,
+        };
+        for format in [
+            OutputFormat::Full,
+            OutputFormat::Concise,
+            OutputFormat::Json,
+            OutputFormat::Github,
+            OutputFormat::Gitlab,
+            OutputFormat::Sarif,
+            OutputFormat::Junit,
+            OutputFormat::Zuul,
+        ] {
+            let mut output = OutputConfig::default();
+            match format {
+                OutputFormat::Full => output.full = table.clone(),
+                OutputFormat::Concise => output.concise = table.clone(),
+                OutputFormat::Json => output.json = table.clone(),
+                OutputFormat::Github => output.github = table.clone(),
+                OutputFormat::Gitlab => output.gitlab = table.clone(),
+                OutputFormat::Sarif => output.sarif = table.clone(),
+                OutputFormat::Junit => output.junit = table.clone(),
+                OutputFormat::Zuul => output.zuul.show_level = level,
+            }
+            assert_eq!(
+                output.filter(format, None).show_level,
+                Level::Error,
+                "{format:?}"
+            );
+            // Only that format's table is set.
+            let other = if format == OutputFormat::Full {
+                OutputFormat::Json
+            } else {
+                OutputFormat::Full
+            };
+            assert_eq!(output.filter(other, None).show_level, Level::Warning);
+        }
+    }
 }

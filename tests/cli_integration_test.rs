@@ -1649,3 +1649,17 @@ fn kis003_has_rule_docs() {
         .success()
         .stdout(contains("prefer-package-imports"));
 }
+
+/// A Zuul report that can't be written fails the run with exit 2.
+#[test]
+fn unwritable_zuul_output_exits_2() {
+    let dir = violating_dir();
+    Command::cargo_bin("konform")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["check", "--isolated", "--output-format", "zuul"])
+        .args(["--output-path", ".", "app.py"])
+        .assert()
+        .code(2)
+        .stderr(contains("failed to write Zuul output"));
+}

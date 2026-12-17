@@ -125,6 +125,83 @@ See [Suppressing violations](../suppression.md#aliasing-noqa-codes).
 
 **Default:** `{}` · **Type:** `dict[str, str]`
 
+## Output: `[tool.konform.output]`
+
+What the violation output shows. These settings only change what is displayed: the
+exit code still follows [`level`](#level) / `--level` over every violation, so hiding
+something never turns a failing run green. When the human-readable formats hide
+something, they say so, e.g. `3 warnings hidden by output settings.`
+
+`show-level` and `hide` apply to every format. A format's own table
+(`[tool.konform.output.full]`, `.concise`, `.json`, `.github`, `.gitlab`, `.sarif`,
+`.junit`, `.zuul`) can set them again for that format only. The order is: CLI flag,
+then the format's table, then `[tool.konform.output]`, then the default. Unknown keys
+in these tables are an error.
+
+```toml
+[tool.konform.output]
+show-level = "error"          # hide warnings in every format...
+
+[tool.konform.output.full]
+show-level = "warning"        # ...except in the terminal output
+```
+
+#### `format`
+Output format used when `--output-format` is not given.
+
+**Default:** `"full"` · **Type:** `"full" | "concise" | "json" | "github" | "gitlab" | "sarif" | "junit" | "zuul"` · **CLI:** `--output-format`
+
+#### `show-level`
+Minimum severity shown.
+
+**Default:** `"warning"` (show everything) · **Type:** `"warning" | "error"` · **CLI:** `--show-level`
+
+#### `hide`
+Rule codes or prefixes never shown (prefix-matched, like [`ignore`](#ignore)). Unlike
+`ignore`, the rules still run and still count for the exit code.
+
+**Default:** `[]` · **Type:** `list[str]`
+
+### Zuul: `[tool.konform.output.zuul]`
+
+Besides `show-level` and `hide`, the Zuul table shapes the
+[`zuul_return.yaml`](output-formats.md#zuul) report.
+
+```toml
+[tool.konform.output.zuul]
+show-level = "error"
+warnings = "summary"
+```
+
+#### `path`
+Where the report is written, relative to the config file.
+
+**Default:** `"tmp/zuul/zuul_return.yaml"` (relative to the current directory) · **Type:** `str` · **CLI:** `--output-path`
+
+#### `file-comments`
+Write inline comments for violations in files changed in the current change. When
+`false`, those violations are left out; they don't move to `warnings`.
+
+**Default:** `true` · **Type:** `bool`
+
+#### `warnings`
+What to do with violations in all other files: `"all"` lists one `path:line: message`
+line each, `"summary"` writes one line that counts them, `"none"` writes no
+`warnings` list.
+
+**Default:** `"all"` · **Type:** `"all" | "summary" | "none"`
+
+#### `max-warnings`
+With `warnings = "all"`, the most lines listed; the rest are counted in one more line.
+`0` means no limit.
+
+**Default:** `0` · **Type:** `int`
+
+#### `include-help`
+Append each violation's help text to its comment.
+
+**Default:** `true` · **Type:** `bool`
+
 ## Rule tables
 
 Keyed by config name under `[tool.konform.lint]`.

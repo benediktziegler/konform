@@ -1,3 +1,4 @@
+use crate::output::OutputFormat;
 use crate::types::Level;
 use globset::{Glob, GlobMatcher, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
@@ -70,6 +71,163 @@ impl Default for LintConfig {
             per_file_ignores: HashMap::new(),
             noqa_aliases: HashMap::new(),
             rules: HashMap::new(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OutputConfig
+// ---------------------------------------------------------------------------
+
+/// `[tool.konform.output]`: what the violation output shows.
+///
+/// These settings only change what is displayed: the exit code still
+/// follows `lint.level` / `--level` over every violation. `show-level` and
+/// `hide` set here apply to every format; a format's own table
+/// (`[tool.konform.output.zuul]`, ...) overrides them for that format.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
+pub struct OutputConfig {
+    /// Output format used when `--output-format` is not given.
+    pub format: Option<OutputFormat>,
+    /// Minimum severity shown; `--show-level` overrides it.
+    pub show_level: Option<Level>,
+    /// Rule codes / prefixes never shown (they still count for the exit code).
+    pub hide: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "FormatOutputConfig::is_unset")]
+    pub full: FormatOutputConfig,
+    #[serde(skip_serializing_if = "FormatOutputConfig::is_unset")]
+    pub concise: FormatOutputConfig,
+    #[serde(skip_serializing_if = "FormatOutputConfig::is_unset")]
+    pub json: FormatOutputConfig,
+    #[serde(skip_serializing_if = "FormatOutputConfig::is_unset")]
+    pub github: FormatOutputConfig,
+    #[serde(skip_serializing_if = "FormatOutputConfig::is_unset")]
+    pub gitlab: FormatOutputConfig,
+    #[serde(skip_serializing_if = "FormatOutputConfig::is_unset")]
+    pub sarif: FormatOutputConfig,
+    #[serde(skip_serializing_if = "FormatOutputConfig::is_unset")]
+    pub junit: FormatOutputConfig,
+    pub zuul: ZuulOutputConfig,
+}
+
+/// `[tool.konform.output.<format>]`: overrides for one output format.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
+pub struct FormatOutputConfig {
+    pub show_level: Option<Level>,
+    pub hide: Option<Vec<String>>,
+}
+
+impl FormatOutputConfig {
+    fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// What the Zuul report does with violations in files the change did not
+/// touch (the `warnings` list of `zuul_return.yaml`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ZuulWarnings {
+    /// One `path:line: message` line per violation.
+    #[default]
+    All,
+    /// A single line that counts them.
+    Summary,
+    /// No `warnings` list at all.
+    None,
+}
+
+/// `[tool.konform.output.zuul]`: the overrides of [`FormatOutputConfig`]
+/// plus the shape of the Zuul report.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
+pub struct ZuulOutputConfig {
+    pub show_level: Option<Level>,
+    pub hide: Option<Vec<String>>,
+    /// Where `zuul_return.yaml` is written, relative to the config file;
+    /// `--output-path` overrides it.
+    pub path: Option<String>,
+    /// Inline comments on the files changed in the current change.
+    pub file_comments: bool,
+    /// Violations in all other files.
+    pub warnings: ZuulWarnings,
+    /// Most `warnings` lines written; the rest are counted in one more line.
+    /// `0` means no limit.
+    pub max_warnings: usize,
+    /// Append each violation's help text to its message.
+    pub include_help: bool,
+}
+
+impl Default for ZuulOutputConfig {
+    fn default() -> Self {
+        Self {
+            show_level: None,
+            hide: None,
+            path: None,
+            file_comments: true,
+            warnings: ZuulWarnings::All,
+            max_warnings: 0,
+            include_help: true,
+        }
+    }
+}
+
+/// Which violations an output format shows, resolved from the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputFilter {
+    /// Violations below this severity are hidden.
+    pub show_level: Level,
+    /// Violations whose code starts with one of these are hidden.
+    pub hide: Vec<String>,
+}
+
+impl Default for OutputFilter {
+    fn default() -> Self {
+        Self {
+            show_level: Level::Warning,
+            hide: vec![],
+        }
+    }
+}
+
+impl OutputFilter {
+    /// Whether a violation of `rule` at `level` is shown.
+    pub fn shows(&self, rule: &str, level: Level) -> bool {
+        level >= self.show_level && !self.hide.iter().any(|h| rule.starts_with(h.as_str()))
+    }
+}
+
+impl OutputConfig {
+    fn format_table(&self, format: OutputFormat) -> (Option<Level>, Option<&Vec<String>>) {
+        let table = match format {
+            OutputFormat::Full => &self.full,
+            OutputFormat::Concise => &self.concise,
+            OutputFormat::Json => &self.json,
+            OutputFormat::Github => &self.github,
+            OutputFormat::Gitlab => &self.gitlab,
+            OutputFormat::Sarif => &self.sarif,
+            OutputFormat::Junit => &self.junit,
+            OutputFormat::Zuul => return (self.zuul.show_level, self.zuul.hide.as_ref()),
+        };
+        (table.show_level, table.hide.as_ref())
+    }
+
+    /// The filter for `format`: `show_level` (from `--show-level`) first,
+    /// then the format's own table, then `[output]`, then show everything.
+    pub fn filter(&self, format: OutputFormat, show_level: Option<Level>) -> OutputFilter {
+        let (format_level, format_hide) = self.format_table(format);
+        OutputFilter {
+            show_level: show_level
+                .or(format_level)
+                .or(self.show_level)
+                .unwrap_or(Level::Warning),
+            hide: redirect_all(
+                format_hide
+                    .or(self.hide.as_ref())
+                    .map_or(&[][..], Vec::as_slice),
+            ),
         }
     }
 }
@@ -168,6 +326,9 @@ pub struct Config {
     // ── Rule selection / configuration ──────────────────────────────────────
     pub lint: LintConfig,
 
+    // ── Output ──────────────────────────────────────────────────────────────
+    pub output: OutputConfig,
+
     // ── Rules file ─────────────────────────────────────────────────────────
     /// The one file holding user-defined patterns (`[[patterns]]`) and
     /// structural rules (`[[rules]]`). Relative to the config directory.
@@ -264,6 +425,7 @@ impl Default for Config {
             exclude: vec![],
             extend_exclude: vec![],
             lint: LintConfig::default(),
+            output: OutputConfig::default(),
             rules_file: None,
             python: None,
             config_dir: None,
@@ -282,6 +444,15 @@ impl Default for Config {
 // ---------------------------------------------------------------------------
 
 impl Config {
+    /// `output.zuul.path`, resolved against the config file's directory.
+    pub fn zuul_output_path(&self) -> Option<PathBuf> {
+        let path = PathBuf::from(self.output.zuul.path.as_ref()?);
+        Some(match &self.config_dir {
+            Some(dir) if path.is_relative() => dir.join(path),
+            _ => path,
+        })
+    }
+
     /// Return `true` when the rule identified by `code` should run.
     ///
     /// Both `select` and `ignore` use **prefix matching** so entire
@@ -1655,5 +1826,141 @@ mod tests {
         let rewritten = std::fs::read_to_string(&pyproject).unwrap();
         assert!(rewritten.contains("[tool.konform.lint]"));
         assert!(rewritten.contains("[tool.konform.lint.module-only-imports]"));
+    }
+
+    // ── [output] ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn output_filter_shows_everything_by_default() {
+        let filter = OutputConfig::default().filter(OutputFormat::Zuul, None);
+        assert_eq!(filter, OutputFilter::default());
+        assert!(filter.shows("KIS001", Level::Warning));
+    }
+
+    #[test]
+    fn output_filter_takes_the_cli_then_the_format_then_the_global_table() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write(
+            tmp.path(),
+            "konform.toml",
+            "[output]\nshow-level = \"error\"\nhide = [\"KNQ\"]\n\
+             [output.zuul]\nshow-level = \"warning\"\nhide = [\"KXX001\"]\n",
+        );
+        let cfg = load_config(None, Some(&path));
+        assert!(cfg.errors.is_empty(), "{:?}", cfg.errors);
+        let output = &cfg.output;
+
+        let full = output.filter(OutputFormat::Full, None);
+        assert_eq!(full.show_level, Level::Error);
+        assert_eq!(full.hide, ["KNQ"]);
+        assert!(!full.shows("KNQ001", Level::Error));
+        assert!(!full.shows("KIS001", Level::Warning));
+        assert!(full.shows("KIS001", Level::Error));
+
+        // The format's table replaces the global values; renamed codes map
+        // to their current code.
+        let zuul = output.filter(OutputFormat::Zuul, None);
+        assert_eq!(zuul.show_level, Level::Warning);
+        assert_eq!(zuul.hide, ["KIS001"]);
+
+        // `--show-level` wins over both.
+        assert_eq!(
+            output
+                .filter(OutputFormat::Zuul, Some(Level::Error))
+                .show_level,
+            Level::Error
+        );
+    }
+
+    #[test]
+    fn output_settings_merge_through_extend() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "org/konform.toml",
+            "[output.zuul]\nwarnings = \"summary\"\nmax-warnings = 5\n",
+        );
+        let child = write(
+            tmp.path(),
+            "proj/konform.toml",
+            "extend = \"../org/konform.toml\"\n[output.zuul]\nmax-warnings = 10\npath = \"zuul.yaml\"\n",
+        );
+        let cfg = load_config(None, Some(&child));
+        assert!(cfg.errors.is_empty(), "{:?}", cfg.errors);
+        assert_eq!(cfg.output.zuul.warnings, ZuulWarnings::Summary);
+        assert_eq!(cfg.output.zuul.max_warnings, 10);
+        assert!(cfg.output.zuul.file_comments);
+        assert_eq!(
+            cfg.zuul_output_path(),
+            Some(tmp.path().join("proj/zuul.yaml"))
+        );
+    }
+
+    #[test]
+    fn output_format_is_read_from_the_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write(tmp.path(), "konform.toml", "[output]\nformat = \"zuul\"\n");
+        assert_eq!(
+            load_config(None, Some(&path)).output.format,
+            Some(OutputFormat::Zuul)
+        );
+    }
+
+    #[test]
+    fn unknown_output_keys_are_config_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        for content in [
+            "[output]\nshow_level = \"error\"\n",
+            "[output.zuul]\nmax_warnings = 3\n",
+            "[output.github]\npath = \"x\"\n",
+            "[output]\nshow-level = \"info\"\n",
+        ] {
+            let path = write(tmp.path(), "konform.toml", content);
+            let cfg = load_config(None, Some(&path));
+            assert_eq!(cfg.errors.len(), 1, "{content}: {:?}", cfg.errors);
+        }
+    }
+
+    #[test]
+    fn every_format_reads_its_own_table() {
+        let level = Some(Level::Error);
+        let table = FormatOutputConfig {
+            show_level: level,
+            hide: None,
+        };
+        for format in [
+            OutputFormat::Full,
+            OutputFormat::Concise,
+            OutputFormat::Json,
+            OutputFormat::Github,
+            OutputFormat::Gitlab,
+            OutputFormat::Sarif,
+            OutputFormat::Junit,
+            OutputFormat::Zuul,
+        ] {
+            let mut output = OutputConfig::default();
+            match format {
+                OutputFormat::Full => output.full = table.clone(),
+                OutputFormat::Concise => output.concise = table.clone(),
+                OutputFormat::Json => output.json = table.clone(),
+                OutputFormat::Github => output.github = table.clone(),
+                OutputFormat::Gitlab => output.gitlab = table.clone(),
+                OutputFormat::Sarif => output.sarif = table.clone(),
+                OutputFormat::Junit => output.junit = table.clone(),
+                OutputFormat::Zuul => output.zuul.show_level = level,
+            }
+            assert_eq!(
+                output.filter(format, None).show_level,
+                Level::Error,
+                "{format:?}"
+            );
+            // Only that format's table is set.
+            let other = if format == OutputFormat::Full {
+                OutputFormat::Json
+            } else {
+                OutputFormat::Full
+            };
+            assert_eq!(output.filter(other, None).show_level, Level::Warning);
+        }
     }
 }

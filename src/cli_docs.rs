@@ -312,7 +312,7 @@ mod tests {
             "`--select <SELECT>`",
             "`-n, --no-cache`",
             "`<FILE_PATHS>...`",
-            "Default: `error`",
+            "Default: `auto`",
             "Environment variable: `KONFORM_COLOR`",
             "• `zuul`",
         ] {

@@ -82,7 +82,8 @@ konform check [OPTIONS] <FILE_PATHS>...
 | `--diff` | Print a unified diff of what `check --fix` would change to stdout.<br><br>Exits 1 if any file would be modified, 0 if all files are already clean. |
 | `--show-files` | Print the list of files konform would check, then exit 0 |
 | `--show-settings` | Print the settings in effect (config file, `extend` chain, CLI overrides applied, enabled rules) as TOML, then exit 0 |
-| `--output-format <OUTPUT_FORMAT>` | Output serialisation format for violations.<br><br>`json` writes a JSON array to stdout; all other formats write to stderr.<br><br>• `full`: Ruff-style output with arrows and help lines (default)<br>• `concise`: Concise single-line: `file:line:col: level[RULE] message` (`[*]` marks a fixable violation)<br>• `json`: JSON array written to stdout (machine-readable)<br>• `github`: GitHub Actions workflow command annotations (written to stdout)<br>• `gitlab`: GitLab Code Quality JSON report (written to stdout)<br>• `sarif`: SARIF 2.1.0 JSON (written to stdout)<br>• `junit`: JUnit XML report (written to stdout)<br>• `zuul`: Zuul `zuul_return.yaml` (merged into the file at `--output-path`)<br><br>Default: `full` |
+| `--output-format <OUTPUT_FORMAT>` | Output serialisation format for violations.<br><br>`json` writes a JSON array to stdout; all other formats write to stderr. Defaults to `output.format` in the config file, else `full`.<br><br>• `full`: Ruff-style output with arrows and help lines (default)<br>• `concise`: Concise single-line: `file:line:col: level[RULE] message` (`[*]` marks a fixable violation)<br>• `json`: JSON array written to stdout (machine-readable)<br>• `github`: GitHub Actions workflow command annotations (written to stdout)<br>• `gitlab`: GitLab Code Quality JSON report (written to stdout)<br>• `sarif`: SARIF 2.1.0 JSON (written to stdout)<br>• `junit`: JUnit XML report (written to stdout)<br>• `zuul`: Zuul `zuul_return.yaml` (merged into the file at `--output-path`) |
+| `--show-level <SHOW_LEVEL>` | Show only violations at or above this severity.<br><br>Overrides `show-level` in `[output]` and the format's own table. It changes only what is shown: the exit code still follows `--level`. |
 | `--statistics` | Show violation counts grouped by rule code after the summary |
 | `--fix-only` | Apply fixes but do not report or exit non-zero for remaining violations.<br><br>Implies `--fix`. |
 | `--exit-non-zero-on-fix` | Exit with a non-zero status code if any files were modified by `--fix` |
@@ -95,13 +96,13 @@ konform check [OPTIONS] <FILE_PATHS>...
 
 | Option | Description |
 | ------ | ----------- |
-| `--level <LEVEL>` | Minimum severity level that causes a non-zero exit<br><br>Default: `error` |
+| `--level <LEVEL>` | Minimum severity level that causes a non-zero exit.<br><br>Defaults to `lint.level` in the config file, else `error`. |
 | `--changed-files-level <CHANGED_FILES_LEVEL>` | Override the exit severity for changed-file violations. Defaults to `--level` |
 | `-n, --no-cache` | Bypass the file-level result cache |
 | `--cache-dir <CACHE_DIR>` | Override the cache directory for this run |
 | `-e, --exit-zero` | Exit with status code 0 even when violations are found.<br><br>Useful in pre-commit hooks and editor integrations. |
 | `-w, --watch` | Re-run the check whenever a watched `.py` file changes.<br><br>Watches every path given in FILE_PATHS recursively. Press Ctrl-C to stop. The initial check pass runs immediately before the watch loop starts. |
-| `--output-path <OUTPUT_PATH>` | Path of the Zuul `zuul_return.yaml` written by `--output-format zuul`.<br><br>Existing content is preserved; only `data.zuul.file_comments` and `data.zuul.warnings` are replaced. Violations in changed files become file comments, all others warnings. Ignored for other output formats.<br><br>Default: `tmp/zuul/zuul_return.yaml` |
+| `--output-path <OUTPUT_PATH>` | Path of the Zuul `zuul_return.yaml` written by `--output-format zuul`.<br><br>Existing content is preserved; only `data.zuul.file_comments` and `data.zuul.warnings` are replaced. Violations in changed files become file comments, all others warnings. Ignored for other output formats. Defaults to `output.zuul.path` in the config file, else `tmp/zuul/zuul_return.yaml`. |
 
 ## server
 

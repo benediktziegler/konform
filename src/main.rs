@@ -13,8 +13,8 @@ use git::{find_repo_root, get_changed_files};
 use ignore::WalkBuilder;
 use module_probe::ModuleProbe;
 use output::{
-    emit_zuul_return_or_report, format_fix_hint, has_unsafe_fixable, print_statistics,
-    print_violations, render_for_file, OutputFormat,
+    emit_zuul_return_or_report, exit_code_for, format_fix_hint, has_unsafe_fixable,
+    print_statistics, print_violations, render_for_file, visible, OutputFormat,
 };
 use owo_colors::OwoColorize;
 use rayon::prelude::*;
@@ -74,6 +74,10 @@ fn walk_python_files(path: &Path, config: &config::Config) -> Vec<PathBuf> {
     files.sort();
     files
 }
+
+/// Where `--output-format zuul` writes when neither `--output-path` nor
+/// `output.zuul.path` says otherwise.
+const DEFAULT_ZUUL_OUTPUT_PATH: &str = "tmp/zuul/zuul_return.yaml";
 
 /// The files git reports as changed, which only matter when there are
 /// violations and either `--changed-files-level` differs from `--level` or
@@ -398,6 +402,16 @@ fn run_check(args: CheckArgs, isolated: bool) {
         config.cache_dir = cd.to_string_lossy().into_owned();
     }
     apply_cli_overrides(&mut config, &args.common);
+    // --level overrides `lint.level`.
+    if let Some(level) = args.level {
+        config.lint.level = level;
+    }
+    let level = config.lint.level;
+    let output_format = args
+        .output_format
+        .or(config.output.format)
+        .unwrap_or_default();
+    let output_filter = config.output.filter(output_format, args.show_level);
 
     // Walk only real (non-stdin) paths; "-" is not a filesystem path.
     let all_file_paths: Vec<PathBuf> = args
@@ -472,7 +486,7 @@ Check `[tool.konform] python` (or your virtualenv) and try again.",
     }
     exit_on_config_errors(&config, &active_rules);
 
-    let level_str = args.level.to_string();
+    let level_str = level.to_string();
     let _ = cache::init(&cache_root);
     // `extend-select` changes which rules run, so it is part of the cache key.
     let selection_key: Vec<String> = config
@@ -732,25 +746,15 @@ after a `\\` continuation); suppress it on another line or fix it",
     // ── Reporting ───────────────────────────────────────────────────────────────────
     let reported = violations;
 
-    let changed_files_level = args.changed_files_level.unwrap_or(args.level);
-    let changed_files = changed_files_for(
-        &reported,
-        args.level,
-        changed_files_level,
-        args.output_format,
-    );
-    let exit_code = print_violations(
-        &reported,
-        &changed_files,
-        args.level,
-        changed_files_level,
-        args.output_format,
-        &active_rules,
-    );
+    let changed_files_level = args.changed_files_level.unwrap_or(level);
+    let changed_files = changed_files_for(&reported, level, changed_files_level, output_format);
+    let exit_code = exit_code_for(&reported, &changed_files, level, changed_files_level);
+    let (shown, hidden) = visible(&reported, &output_filter);
+    print_violations(&shown, hidden, output_format, &active_rules);
 
     // --output-file: write the formatted output to disk using the selected format.
     if let Some(ref out_path) = args.output_file {
-        let content = render_for_file(&reported, args.output_format);
+        let content = render_for_file(&shown, output_format);
         if let Some(parent) = out_path.parent() {
             if !parent.as_os_str().is_empty() {
                 let _ = std::fs::create_dir_all(parent);
@@ -766,10 +770,15 @@ after a `\\` continuation); suppress it on another line or fix it",
         eprintln!("{}", format_fix_hint(&argv, include_unsafe));
     }
 
-    if args.output_format == OutputFormat::Zuul
-        && !emit_zuul_return_or_report(&args.output_path, &reported, &changed_files)
-    {
-        std::process::exit(2);
+    if output_format == OutputFormat::Zuul {
+        let path = args
+            .output_path
+            .clone()
+            .or_else(|| config.zuul_output_path())
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_ZUUL_OUTPUT_PATH));
+        if !emit_zuul_return_or_report(&path, &shown, &changed_files, &config.output.zuul) {
+            std::process::exit(2);
+        }
     }
 
     if args.statistics {
@@ -777,7 +786,7 @@ after a `\\` continuation); suppress it on another line or fix it",
             .iter()
             .map(|r| (r.code().to_owned(), r.name().to_owned()))
             .collect();
-        print_statistics(&reported, &rule_names);
+        print_statistics(&shown, &rule_names);
     }
 
     // ── --watch: enter the file-watching loop (never returns) ───────────────
@@ -785,9 +794,8 @@ after a `\\` continuation); suppress it on another line or fix it",
         let ctx = RecheckContext {
             active_rules: &active_rules,
             config: &config,
-            level: args.level,
-            changed_files_level,
-            output_format: args.output_format,
+            output_format,
+            output_filter: &output_filter,
             no_cache: args.no_cache || args.ignore_noqa,
         };
         run_watch_loop(&args.common.file_paths, &ctx, cache);
@@ -807,9 +815,8 @@ after a `\\` continuation); suppress it on another line or fix it",
 struct RecheckContext<'a> {
     active_rules: &'a [Box<dyn rules::Rule>],
     config: &'a config::Config,
-    level: Level,
-    changed_files_level: Level,
     output_format: OutputFormat,
+    output_filter: &'a config::OutputFilter,
     no_cache: bool,
 }
 
@@ -927,20 +934,8 @@ fn recheck_batch(files: &[PathBuf], ctx: &RecheckContext<'_>, cache: &mut Cache)
         let _ = cache.persist();
     }
 
-    let changed_files = changed_files_for(
-        &violations,
-        ctx.level,
-        ctx.changed_files_level,
-        ctx.output_format,
-    );
-    print_violations(
-        &violations,
-        &changed_files,
-        ctx.level,
-        ctx.changed_files_level,
-        ctx.output_format,
-        ctx.active_rules,
-    );
+    let (shown, hidden) = visible(&violations, ctx.output_filter);
+    print_violations(&shown, hidden, ctx.output_format, ctx.active_rules);
     if violations.is_empty() {
         eprintln!("All checked files are clean \u{2713}");
     }
@@ -1721,9 +1716,8 @@ mod noqa_tests {
         let ctx = RecheckContext {
             active_rules: &active_rules,
             config: &config,
-            level: Level::Error,
-            changed_files_level: Level::Warning,
             output_format: OutputFormat::Json,
+            output_filter: &config::OutputFilter::default(),
             no_cache: false,
         };
         let mut cache = Cache::open(

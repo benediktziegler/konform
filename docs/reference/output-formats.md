@@ -1,6 +1,7 @@
 # Output formats
 
-Select with `--output-format`; redirect with `-o/--output-file`.
+Select with `--output-format` (or [`output.format`](settings.md#format)); redirect with
+`-o/--output-file`.
 
 | Format    | Destination | Description                                                         |
 | --------- | ----------- | ------------------------------------------------------------------- |
@@ -12,6 +13,18 @@ Select with `--output-format`; redirect with `-o/--output-file`.
 | `sarif`   | stdout      | SARIF 2.1.0 JSON                                                    |
 | `junit`   | stdout      | JUnit XML report                                                    |
 | `zuul`    | file        | Zuul `zuul_return.yaml`, written to `--output-path`                 |
+
+## Hiding warnings
+
+`--show-level error`, or [`[tool.konform.output]`](settings.md#output-toolkonformoutput)
+in the config, hides warnings in any format; `hide` hides rules by code or prefix. A
+format's own table overrides these for that format only. Only the display changes:
+the exit code still follows `--level`.
+
+```toml
+[tool.konform.output.zuul]
+show-level = "error"    # only errors in the Zuul report
+```
 
 ## GitHub Actions
 
@@ -31,14 +44,24 @@ and `working-directory`. Without the action:
 
 ## Zuul
 
-`--output-format zuul` writes a Zuul `zuul_return.yaml` to `--output-path` (default
-`tmp/zuul/zuul_return.yaml`, directories are created) and prints nothing else. Nothing is
-written for the other formats.
+`--output-format zuul` writes a Zuul `zuul_return.yaml` to `--output-path` (else
+[`output.zuul.path`](settings.md#path), else `tmp/zuul/zuul_return.yaml`; directories
+are created) and prints nothing else. Nothing is written for the other formats.
 
 Existing content of the file is preserved; only `data.zuul.file_comments` and
 `data.zuul.warnings` are replaced. Violations in files changed in the current git
 change (staged/unstaged changes, or the last commit) become file comments; all others
 become warnings. The `help` text of a violation is appended to its message.
+
+[`[tool.konform.output.zuul]`](settings.md#zuul-toolkonformoutputzuul) changes the
+report: turn off the file comments, count the warnings in one line or leave them out,
+cap how many are listed, or drop the help text.
+
+```toml
+[tool.konform.output.zuul]
+show-level = "error"    # only errors
+warnings = "summary"    # "konform: 37 violations in 12 unchanged files."
+```
 
 ```console
 $ konform check --output-format zuul --output-path zuul_return.yaml .

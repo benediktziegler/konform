@@ -27,6 +27,17 @@ Number of worker threads. `0` means `os.cpu_count()`.
 
 **Default:** `0` · **Type:** `int`
 
+#### `rules-file`
+
+The one file holding user-defined patterns (`[[patterns]]`) and structural rules (`[[rules]]`), relative to the config file. Both rules read it. A `rules_file` set on `user-defined-patterns` or `structural-rules` overrides it for that rule.
+
+**Default:** `"konform_rules.toml"` · **Type:** `str`
+
+```toml
+[tool.konform]
+rules-file = "config/konform_rules.toml"
+```
+
 #### `python`
 Python interpreter used to resolve imports. If unset, `.venv`, `venv` and `.env` are
 auto-discovered.
@@ -253,7 +264,7 @@ level = "warning"
 
 [tool.konform.lint.user-defined-patterns]
 level = "warning"
-# rules_file = "konform_patterns.toml"
+# rules_file = "konform_rules.toml"
 
 [[tool.konform.lint.user-defined-patterns.rules]]
 id      = "KPT001"

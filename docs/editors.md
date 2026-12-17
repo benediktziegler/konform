@@ -23,7 +23,7 @@ Hovering a code in a `# noqa` comment shows that rule's documentation; a prefix 
 `KIS` lists the rules it covers. Files matching `exclude` get no diagnostics or fixes.
 
 The server reloads rules when `pyproject.toml`, `konform.toml`,
-`konform_patterns.toml`/`.yaml`, `konform_rules.toml`, the configured `rules_file`
+`konform_rules.toml` (or the configured `rules-file`), the legacy `konform_patterns.toml`/`.yaml`, a per-rule `rules_file`
 (of either rule) or a file pulled in through `extend` changes. If you
 point `rules_file` or `extend` at a new path, restart the server. The editor
 normally watches these files for the server; when it can't (no dynamic

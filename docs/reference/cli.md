@@ -17,6 +17,7 @@ konform [OPTIONS] [COMMAND]
 | [`version`](#version) | Print konform's version |
 | [`clean`](#clean) | Clear any caches in the current directory or directories |
 | [`init`](#init) | Initialise konform in the current directory |
+| [`migrate`](#migrate) | Move user-defined patterns from the legacy `konform_patterns.toml` / `.yaml` into the single rules file (`konform_rules.toml`, or the configured `rules-file`) |
 | [`completions`](#completions) | Print a shell completion script to stdout.<br><br>Example: `konform completions zsh > ~/.zfunc/_konform` |
 
 ## Global options
@@ -183,8 +184,28 @@ konform init [OPTIONS] [PATH]
 | Option | Description |
 | ------ | ----------- |
 | `--force` | Overwrite an existing configuration (creates `konform.toml` even when `pyproject.toml` or `konform.toml` already exists) |
-| `--no-patterns` | Skip creating `konform_patterns.toml` |
+| `--no-patterns` | Skip creating `konform_rules.toml` |
 | `--diff` | Show what would be created or changed without writing any files |
+
+## migrate
+
+Move user-defined patterns from the legacy `konform_patterns.toml` / `.yaml` into the single rules file (`konform_rules.toml`, or the configured `rules-file`)
+
+```text
+konform migrate [OPTIONS] [PATH]
+```
+
+### Arguments
+
+| Argument | Description |
+| -------- | ----------- |
+| `<PATH>` | Project directory (where the config file lives). Defaults to the current working directory<br><br>Default: `.` |
+
+### Options
+
+| Option | Description |
+| ------ | ----------- |
+| `--diff` | Show what would change without writing any files |
 
 ## completions
 

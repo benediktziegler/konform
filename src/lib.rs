@@ -12,6 +12,7 @@ pub mod engine;
 pub mod git;
 pub mod lsp;
 pub mod markdown;
+pub mod migrate_rules;
 pub mod migrations;
 pub mod module_probe;
 pub mod output;

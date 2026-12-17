@@ -8,7 +8,7 @@ $ konform init              # in the project root
 
 If the directory has a `pyproject.toml`, `init` adds a `[tool.konform]` section to it
 (after the last `[tool.ruff…]` block if you have one, otherwise at the end, with blank lines around it); otherwise it creates a `konform.toml`. It also creates a starter
-`konform_patterns.toml` for [custom pattern rules](rules/kpt.md). Nothing is changed if
+`konform_rules.toml` for [custom pattern rules](rules/kpt.md) and structural rules. Nothing is changed if
 `[tool.konform]` is already configured.
 
 ```console

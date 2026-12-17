@@ -10,7 +10,7 @@ Python linter and language server.
 * **KIS002**: flags unnecessary import aliases (`from X import Y as Z` when the alias buys nothing)
 * **KNQ001**: requires a reason on every `# noqa` comment (`# noqa: CODE  # why`); opt-in via `extend-select`
 * **KNQ002**: requires the reason to be its own `# ...` comment, with a safe fix; opt-in via `extend-select`
-* **KPT**: user-defined regex pattern rules from `konform_patterns.toml`
+* **KPT**: user-defined regex pattern rules from `konform_rules.toml`
 * **Code actions**: "Konform: Fix <rule-name> [<rule-code>]" per violation, and "Konform: Fix all auto-fixable problems" for the whole file
 * **Auto-fix on save** via `textDocument/formatting`
 

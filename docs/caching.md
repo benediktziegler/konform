@@ -6,7 +6,7 @@ Results are cached per file, keyed by mtime and permissions, in `cache-dir`
 The cache is also keyed by every setting that affects results: `select`,
 `extend-select`, `ignore`, the Python environment, rule config tables, `per-file-ignores`,
 `noqa-aliases`, and the content of user-defined patterns and structural rules
-(including `konform_patterns.toml` and `konform_rules.toml`). Editing any of them re-lints unchanged files.
+(including `konform_rules.toml`, and the legacy `konform_patterns.toml`). Editing any of them re-lints unchanged files.
 
 | Action                  | How                                   |
 | ----------------------- | ------------------------------------- |

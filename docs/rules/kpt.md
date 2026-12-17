@@ -40,11 +40,34 @@ level   = "warning"
 Patterns are loaded from the first available source:
 
 1. Inline `[[tool.konform.lint.user-defined-patterns.rules]]` in the config file.
-2. `rules_file = "path"` in `[tool.konform.lint.user-defined-patterns]`.
-3. `konform_patterns.toml`, auto-discovered next to the config file.
-4. `konform_patterns.yaml` (legacy fallback).
+2. `rules_file` in `[tool.konform.lint.user-defined-patterns]`, or the top-level `rules-file` in `[tool.konform]`.
+3. `[[patterns]]` in `konform_rules.toml`, auto-discovered next to the config file.
+4. `konform_patterns.toml` / `konform_patterns.yaml` (deprecated, removed in 1.0; see `konform migrate`).
 
-A standalone file uses plain `[[rules]]` tables.
+## One rules file
+
+Patterns and the [structural rules](kst.md) share one file, `konform_rules.toml`: patterns are `[[patterns]]` tables, structural rules are `[[rules]]` tables.
+
+```toml
+# konform_rules.toml
+[[patterns]]
+id      = "KPT001"
+message = "Use the project logger instead of bare print()."
+pattern = '^\s*print\s*\('
+
+[[rules]]
+id      = "KST001"
+message = "Do not use assert inside a pytest fixture."
+match   = { kind = "assert", inside = { decorated_with = "pytest.fixture" } }
+```
+
+To use another file name, set `rules-file` in `[tool.konform]`; both rule kinds then read that file. A `rules_file` on one rule overrides it for that rule.
+
+Sources are never merged: the first available one is used. Once the rules file has `[[patterns]]`, a leftover `konform_patterns.toml` or `.yaml` is ignored, with a warning.
+
+## Migrating from konform_patterns.toml
+
+`konform migrate` moves the patterns of a legacy `konform_patterns.toml` (or `.yaml`) into the rules file, keeps its comments, and removes the old file. `konform migrate --diff` shows the change first. It refuses if the rules file already has `[[patterns]]`.
 
 ## Pattern entry fields
 
@@ -91,7 +114,7 @@ Configured in `[tool.konform.lint.user-defined-patterns]`.
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `level` | `"warning" \| "error"` | `"warning"` | Default severity for patterns that don't set their own. |
-| `rules_file` | `str` | unset | Load patterns from this file instead of auto-discovery. |
+| `rules_file` | `str` | unset | Load patterns from this file instead of auto-discovery. Defaults to the top-level `rules-file`. |
 | `rules` | `array of tables` | `[]` | Inline pattern entries. |
 
 ## Suppression

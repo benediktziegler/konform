@@ -6,7 +6,7 @@ use konform::{
 use cache::Cache;
 use cache::FileCacheKey;
 use clap::{CommandFactory, Parser};
-use cli::{CheckArgs, CleanArgs, Cli, Command, InitArgs, RuleArgs};
+use cli::{CheckArgs, CleanArgs, Cli, Command, InitArgs, MigrateArgs, RuleArgs};
 use config::{load_config, resolve_python};
 use engine::CheckInput;
 use git::{find_repo_root, get_changed_files};
@@ -1200,7 +1200,7 @@ const KONFORM_TOML: &str = r#"# konform.toml: project linting configuration
 # level = "error"
 
 [konform.lint.user-defined-patterns]
-# rules_file = "konform_patterns.toml"
+# rules-file = "konform_rules.toml"  # the one file for patterns and structural rules
 "#;
 
 /// Section appended to an existing `pyproject.toml` that has no `[tool.konform]`.
@@ -1217,24 +1217,25 @@ const PYPROJECT_APPEND: &str = r#"
 # level = "error"
 
 [tool.konform.lint.user-defined-patterns]
-# rules_file = "konform_patterns.toml"
+# rules-file = "konform_rules.toml"  # the one file for patterns and structural rules
 "#;
 
-/// Default `konform_patterns.toml` with commented-out example patterns.
-const PATTERNS_TOML: &str = r#"# konform_patterns.toml: user-defined KPT pattern rules
+/// Default `konform_rules.toml` with example patterns.
+const PATTERNS_TOML: &str = r#"# konform_rules.toml: user-defined patterns (KPT) and structural rules (KST)
 # Auto-discovered when placed alongside pyproject.toml / konform.toml.
+# Patterns are [[patterns]] tables; structural rules are [[patterns]] tables.
 # Run `konform rule --explain KPT001` for full documentation.
 
 # ── Debugging artefacts ─────────────────────────────────────────────────────
 
-[[rules]]
+[[patterns]]
 id      = "KPT001"
 message = "Remove bare print(): use the project logger instead."
 pattern = '^\\s*print\\s*\\('
 files   = ["src/**/*.py"]
 level   = "warning"
 
-[[rules]]
+[[patterns]]
 id      = "KPT002"
 message = "Remove breakpoint(): debugging artefact must not be committed."
 pattern = '^\\s*breakpoint\\s*\\(\\s*\\)'
@@ -1242,7 +1243,7 @@ level   = "error"
 
 # ── Code hygiene ────────────────────────────────────────────────────────────
 
-[[rules]]
+[[patterns]]
 id      = "KPT010"
 message = "Resolve or ticket this TODO before merging."
 pattern = '#\\s*TODO'
@@ -1367,19 +1368,51 @@ fn insert_section(content: &str, section: &str) -> String {
     out
 }
 
-/// Create `konform_patterns.toml` in `dir` (or show a diff when `dry_run`).
+/// Create `konform_rules.toml` in `dir` (or show a diff when `dry_run`).
 fn init_patterns(dir: &std::path::Path, dry_run: bool) {
-    let file = dir.join("konform_patterns.toml");
-    if file.is_file() {
-        return; // never overwrite existing patterns
+    let file = dir.join("konform_rules.toml");
+    if file.is_file() || dir.join("konform_patterns.toml").is_file() {
+        return; // never overwrite existing rules or patterns
     }
     if dry_run {
         print_file_diff(&file, "", PATTERNS_TOML);
     } else if let Err(e) = std::fs::write(&file, PATTERNS_TOML) {
-        eprintln!("error: failed to create konform_patterns.toml: {e}");
+        eprintln!("error: failed to create konform_rules.toml: {e}");
     } else {
-        eprintln!("Created konform_patterns.toml");
+        eprintln!("Created konform_rules.toml");
     }
+}
+
+/// `konform migrate`: fold `konform_patterns.*` into the single rules file.
+fn run_migrate(args: MigrateArgs) {
+    let dir = args.path.canonicalize().unwrap_or(args.path.clone());
+    let config = load_config(Some(&dir), None);
+    let dir = config.config_dir.clone().unwrap_or(dir);
+    let plan = match konform::migrate_rules::plan(&dir, config.rules_file.as_deref()) {
+        Ok(Some(plan)) => plan,
+        Ok(None) => {
+            eprintln!("Nothing to migrate: no konform_patterns.toml or .yaml found.");
+            return;
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(2);
+        }
+    };
+    if args.diff {
+        print_file_diff(&plan.target, &plan.old_target, &plan.new_target);
+        eprintln!("Would remove {}", plan.source.display());
+        return;
+    }
+    if let Err(e) = konform::migrate_rules::apply(&plan) {
+        eprintln!("error: {e}");
+        std::process::exit(2);
+    }
+    eprintln!(
+        "Moved patterns from {} into {}",
+        plan.source.display(),
+        plan.target.display()
+    );
 }
 
 /// Print a unified diff between `before` and `after` labelled with `path`.
@@ -1591,6 +1624,7 @@ fn main() {
         Some(Command::Version) => run_version(),
         Some(Command::Clean(a)) => run_clean(a),
         Some(Command::Init(a)) => run_init(a),
+        Some(Command::Migrate(a)) => run_migrate(a),
         Some(Command::Completions(a)) => run_completions(a),
     }
 }

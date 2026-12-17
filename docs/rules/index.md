@@ -18,7 +18,7 @@ konform supports an increasing list of opinionated rules not supported by Ruff. 
 | `KNQ001` | [`noqa-justification`](knq001.md)<br>Requires a reason on every `# noqa` suppression comment. | noqa comments (KNQ) |  |
 | `KNQ002` | [`noqa-style`](knq002.md)<br>Requires the reason on a `# noqa` comment to be its own `# ...` comment. | noqa comments (KNQ) | 🛠️ |
 | `KNQ003` | [`unused-noqa`](knq003.md)<br>Flags `# noqa` codes that suppress no konform violation. | noqa comments (KNQ) | 🛠️ |
-| `KPT*` | [`user-defined-patterns`](kpt.md)<br>Checks files against user-defined regex patterns from konform_patterns.toml. | User-defined patterns (KPT) | ✅ |
+| `KPT*` | [`user-defined-patterns`](kpt.md)<br>Checks files against user-defined regex patterns from konform_rules.toml. | User-defined patterns (KPT) | ✅ |
 | `KST*` | [`structural-rules`](kst.md)<br>Checks Python code structure against user-defined AST rules from konform_rules.toml. | User-defined structural rules (KST) | ✅ |
 
 Codes are prefix-matched in `select`, `ignore`, `per-file-ignores` and `# noqa`: `KIS` means every `KIS*` rule.

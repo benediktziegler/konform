@@ -653,7 +653,7 @@ fn init_inserts_after_all_ruff_blocks() {
         "{out}"
     );
     assert!(
-        out.contains("# rules_file = \"konform_patterns.toml\"\n\n[tool.pytest.ini_options]\n"),
+        out.contains("# rules-file = \"konform_rules.toml\"  # the one file for patterns and structural rules\n\n[tool.pytest.ini_options]\n"),
         "{out}"
     );
 }
@@ -681,7 +681,7 @@ fn init_diff_prints_changes_and_writes_nothing() {
         .stdout(contains("+[tool.ruff.lint]"))
         .stdout(contains("+++ "));
     assert_eq!(std::fs::read_to_string(&pyproject).unwrap(), before);
-    assert!(!dir.path().join("konform_patterns.toml").exists());
+    assert!(!dir.path().join("konform_rules.toml").exists());
     assert!(!dir.path().join("konform.toml").exists());
 }
 
@@ -773,12 +773,12 @@ fn init_is_idempotent() {
     assert_eq!(std::fs::read_to_string(&pyproject).unwrap(), first);
 }
 
-/// `konform_patterns.toml` is created, never overwritten, and skipped with
+/// `konform_rules.toml` is created, never overwritten, and skipped with
 /// `--no-patterns`.
 #[test]
 fn init_creates_but_never_overwrites_patterns_file() {
     let dir = tempfile::tempdir().unwrap();
-    let patterns = dir.path().join("konform_patterns.toml");
+    let patterns = dir.path().join("konform_rules.toml");
 
     init_cmd(dir.path(), &["--no-patterns"]);
     assert!(!patterns.exists());
@@ -801,7 +801,7 @@ fn init_path_argument_selects_directory() {
 
     init_cmd(cwd.path(), &[target.path().to_str().unwrap()]);
     assert!(target.path().join("konform.toml").is_file());
-    assert!(target.path().join("konform_patterns.toml").is_file());
+    assert!(target.path().join("konform_rules.toml").is_file());
     assert!(!cwd.path().join("konform.toml").exists());
 }
 

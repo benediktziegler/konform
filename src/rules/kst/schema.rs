@@ -162,6 +162,44 @@ pub fn rules_schema() -> Value {
                         "description": "Import-resolved decorator name(s) of a function or class.",
                         "oneOf": names
                     },
+                    "arg": {
+                        "type": "object",
+                        "description": "Some argument of a call satisfies all given fields.",
+                        "additionalProperties": false,
+                        "minProperties": 1,
+                        "properties": {
+                            "name": { "type": "string", "description": "Regex searched in a keyword argument's name." },
+                            "position": { "type": "integer", "minimum": 0, "description": "0-based index among the positional arguments." },
+                            "value": { "type": "string", "description": "Regex searched in the argument's verbatim source." }
+                        },
+                        "not": { "required": ["name", "position"] }
+                    },
+                    "param": {
+                        "type": "object",
+                        "description": "Some parameter of a function or lambda has a matching name.",
+                        "additionalProperties": false,
+                        "required": ["name"],
+                        "properties": {
+                            "name": { "type": "string", "description": "Regex searched in the parameter name." }
+                        }
+                    },
+                    "condition": {
+                        "type": "string",
+                        "description": "Regex searched in the verbatim source of a `while` / `if` test."
+                    },
+                    "children": {
+                        "type": "object",
+                        "description": "Counts the direct children that match.",
+                        "additionalProperties": false,
+                        "required": ["match"],
+                        "not": { "anyOf": [{ "required": ["count", "min"] }, { "required": ["count", "max"] }] },
+                        "properties": {
+                            "match": { "$ref": "#/$defs/matcher" },
+                            "count": { "type": "integer", "minimum": 0 },
+                            "min": { "type": "integer", "minimum": 0 },
+                            "max": { "type": "integer", "minimum": 0 }
+                        }
+                    },
                     "inside": { "$ref": "#/$defs/matcher", "description": "Some ancestor matches." },
                     "has": { "$ref": "#/$defs/matcher", "description": "Some descendant matches." },
                     "not": { "$ref": "#/$defs/matcher", "description": "The node does not match." },
@@ -209,6 +247,8 @@ mod tests {
             "decorated_with": "a", "inside": {"kind": "class"}, "has": {"kind": "class"},
             "not": {"kind": "class"}, "all": [{"kind": "class"}], "any": [{"kind": "class"}],
             "stop_by": {"kind": "class"},
+            "arg": {"name": "x"}, "param": {"name": "x"}, "condition": "x",
+            "children": {"match": {"kind": "class"}},
         });
         let mut keys: Vec<&String> = props.keys().collect();
         keys.sort();

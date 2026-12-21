@@ -14,6 +14,13 @@ use super::resolve::Imports;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+/// What evaluation needs besides the tree: resolved imports and the source
+/// text (for conditions on verbatim code).
+pub(super) struct MatchCx<'s> {
+    pub imports: &'s Imports,
+    pub source: &'s str,
+}
+
 // ---------------------------------------------------------------------------
 // Raw (user-facing) shape
 // ---------------------------------------------------------------------------
@@ -33,6 +40,43 @@ impl OneOrMany {
             Self::Many(v) => v.clone(),
         }
     }
+}
+
+/// `arg = { name?, position?, value? }`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub(super) struct RawArg {
+    /// Regex searched in a keyword argument's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// 0-based index among the positional arguments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<usize>,
+    /// Regex searched in the argument's verbatim source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
+/// `param = { name }`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawParam {
+    /// Regex searched in the parameter name (without stars).
+    pub name: String,
+}
+
+/// `children = { match, count? | min?/max? }`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawChildren {
+    #[serde(rename = "match")]
+    pub matcher: Box<RawMatcher>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<usize>,
 }
 
 /// One matcher table as written in the config.
@@ -55,6 +99,18 @@ pub(super) struct RawMatcher {
     /// Import-resolved decorator name(s) on a function or class.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decorated_with: Option<OneOrMany>,
+    /// Some argument of a call satisfies all given fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arg: Option<RawArg>,
+    /// Regex searched in some parameter name of a function or lambda.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub param: Option<RawParam>,
+    /// Regex searched in the verbatim source of a `while` / `if` test.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    /// Counts the direct children (as `konform ast` shows them) that match.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub children: Option<RawChildren>,
     /// Some ancestor matches.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inside: Option<Box<RawMatcher>>,
@@ -82,6 +138,20 @@ pub(super) struct RawMatcher {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug)]
+struct ArgMatcher {
+    name: Option<Regex>,
+    position: Option<usize>,
+    value: Option<Regex>,
+}
+
+#[derive(Debug)]
+struct Children {
+    matcher: Box<Matcher>,
+    min: usize,
+    max: Option<usize>,
+}
+
+#[derive(Debug)]
 struct Relation {
     matcher: Box<Matcher>,
     stop_by: Option<Box<Matcher>>,
@@ -94,6 +164,10 @@ pub(super) struct Matcher {
     qualnames: Vec<String>,
     callees: Vec<String>,
     decorators: Vec<String>,
+    arg: Option<ArgMatcher>,
+    param: Option<Regex>,
+    condition: Option<Regex>,
+    children: Option<Children>,
     inside: Option<Relation>,
     has: Option<Relation>,
     not: Option<Box<Matcher>>,
@@ -132,6 +206,73 @@ impl Matcher {
             .as_deref()
             .map(|p| Regex::new(p).map_err(|e| format!("invalid regex in 'name': {e}")))
             .transpose()?;
+        let regex = |p: &str, what: &str| {
+            Regex::new(p).map_err(|e| format!("invalid regex in '{what}': {e}"))
+        };
+        let arg = match &raw.arg {
+            None => None,
+            Some(a) => {
+                if raw.decorated_with.is_some() {
+                    return Err("'arg' tests a call's arguments; match the decorator call \
+                                with 'callee' instead"
+                        .into());
+                }
+                if a.name.is_none() && a.position.is_none() && a.value.is_none() {
+                    return Err("'arg' needs 'name', 'position' or 'value'".into());
+                }
+                if a.name.is_some() && a.position.is_some() {
+                    return Err("'arg' cannot combine 'name' and 'position'".into());
+                }
+                Some(ArgMatcher {
+                    name: a
+                        .name
+                        .as_deref()
+                        .map(|p| regex(p, "arg.name"))
+                        .transpose()?,
+                    position: a.position,
+                    value: a
+                        .value
+                        .as_deref()
+                        .map(|p| regex(p, "arg.value"))
+                        .transpose()?,
+                })
+            }
+        };
+        let param = raw
+            .param
+            .as_ref()
+            .map(|p| regex(&p.name, "param.name"))
+            .transpose()?;
+        let condition = raw
+            .condition
+            .as_deref()
+            .map(|p| regex(p, "condition"))
+            .transpose()?;
+        let children = raw
+            .children
+            .as_ref()
+            .map(|c| {
+                if c.count.is_some() && (c.min.is_some() || c.max.is_some()) {
+                    return Err("'children.count' cannot combine with 'min' or 'max'".to_owned());
+                }
+                let (min, max) = match (c.count, c.min, c.max) {
+                    (Some(n), _, _) => (n, Some(n)),
+                    // An upper bound alone allows zero matches.
+                    (None, None, Some(max)) => (0, Some(max)),
+                    (None, min, max) => (min.unwrap_or(1), max),
+                };
+                if max.is_some_and(|m| min > m) {
+                    return Err("'children.min' must not exceed 'max'".to_owned());
+                }
+                let matcher =
+                    Self::compile(&c.matcher).map_err(|e| format!("in 'children.match': {e}"))?;
+                Ok(Children {
+                    matcher: Box::new(matcher),
+                    min,
+                    max,
+                })
+            })
+            .transpose()?;
         let list = |field: &Option<OneOrMany>, what: &str| match field {
             Some(v) => non_empty(v.to_vec(), what),
             None => Ok(vec![]),
@@ -155,6 +296,10 @@ impl Matcher {
             qualnames: list(&raw.qualname, "qualname")?,
             callees: list(&raw.callee, "callee")?,
             decorators: list(&raw.decorated_with, "decorated_with")?,
+            arg,
+            param,
+            condition,
+            children,
             inside: raw
                 .inside
                 .as_deref()
@@ -219,6 +364,10 @@ impl Matcher {
             && self.qualnames.is_empty()
             && self.callees.is_empty()
             && self.decorators.is_empty()
+            && self.arg.is_none()
+            && self.param.is_none()
+            && self.condition.is_none()
+            && self.children.is_none()
             && self.inside.is_none()
             && self.has.is_none()
             && self.not.is_none()
@@ -231,12 +380,7 @@ impl Matcher {
     /// Does `node` (whose ancestors, outermost first, are `ancestors`) satisfy
     /// every condition of this matcher? Cheap checks run before the
     /// relational ones.
-    pub(super) fn matches<'a>(
-        &self,
-        node: Node<'a>,
-        ancestors: &[Node<'a>],
-        imports: &Imports,
-    ) -> bool {
+    pub(super) fn matches<'a>(&self, node: Node<'a>, ancestors: &[Node<'a>], cx: &MatchCx) -> bool {
         if !self.kinds.is_empty() && !node.kind().is_some_and(|k| self.kinds.contains(&k)) {
             return false;
         }
@@ -246,45 +390,81 @@ impl Matcher {
             }
         }
         if !self.qualnames.is_empty()
-            && !imports
+            && !cx
+                .imports
                 .node_qualname(node)
                 .is_some_and(|q| self.qualnames.contains(&q))
         {
             return false;
         }
         if !self.callees.is_empty()
-            && !imports
+            && !cx
+                .imports
                 .callee_qualname(node)
                 .is_some_and(|q| self.callees.contains(&q))
         {
             return false;
         }
         if !self.decorators.is_empty()
-            && !imports
+            && !cx
+                .imports
                 .decorator_qualnames(node)
                 .iter()
                 .any(|q| self.decorators.contains(q))
         {
             return false;
         }
-        if let Some(not) = &self.not {
-            if not.matches(node, ancestors, imports) {
+        if let Some(a) = &self.arg {
+            let any = node.arguments().iter().any(|arg| {
+                a.name
+                    .as_ref()
+                    .is_none_or(|re| arg.name.is_some_and(|n| re.is_match(n)))
+                    && a.position.is_none_or(|p| arg.position == Some(p))
+                    && a.value
+                        .as_ref()
+                        .is_none_or(|re| re.is_match(arg.value.text(cx.source)))
+            });
+            if !any {
                 return false;
             }
         }
-        if !self.all.iter().all(|m| m.matches(node, ancestors, imports)) {
+        if let Some(re) = &self.param {
+            if !node.params().iter().any(|p| re.is_match(p.name)) {
+                return false;
+            }
+        }
+        if let Some(re) = &self.condition {
+            if !node
+                .condition_span()
+                .is_some_and(|s| re.is_match(s.text(cx.source)))
+            {
+                return false;
+            }
+        }
+        if let Some(not) = &self.not {
+            if not.matches(node, ancestors, cx) {
+                return false;
+            }
+        }
+        if !self.all.iter().all(|m| m.matches(node, ancestors, cx)) {
             return false;
         }
-        if !self.any.is_empty() && !self.any.iter().any(|m| m.matches(node, ancestors, imports)) {
+        if !self.any.is_empty() && !self.any.iter().any(|m| m.matches(node, ancestors, cx)) {
             return false;
         }
         if let Some(rel) = &self.inside {
-            if !inside(rel, ancestors, imports) {
+            if !inside(rel, ancestors, cx) {
                 return false;
             }
         }
         if let Some(rel) = &self.has {
-            if !has(rel, node, ancestors, imports) {
+            if !has(rel, node, ancestors, cx) {
+                return false;
+            }
+        }
+        if let Some(c) = &self.children {
+            let count = count_children(c, node, ancestors, cx);
+            if count < c.min || c.max.is_some_and(|m| count > m) {
                 return false;
             }
         }
@@ -293,16 +473,16 @@ impl Matcher {
 }
 
 /// Walk the ancestors from the nearest outwards.
-fn inside<'a>(rel: &Relation, ancestors: &[Node<'a>], imports: &Imports) -> bool {
+fn inside<'a>(rel: &Relation, ancestors: &[Node<'a>], cx: &MatchCx) -> bool {
     for (i, &ancestor) in ancestors.iter().enumerate().rev() {
         let above = &ancestors[..i];
-        if rel.matcher.matches(ancestor, above, imports) {
+        if rel.matcher.matches(ancestor, above, cx) {
             return true;
         }
         if rel
             .stop_by
             .as_ref()
-            .is_some_and(|s| s.matches(ancestor, above, imports))
+            .is_some_and(|s| s.matches(ancestor, above, cx))
         {
             return false;
         }
@@ -312,7 +492,7 @@ fn inside<'a>(rel: &Relation, ancestors: &[Node<'a>], imports: &Imports) -> bool
 
 struct HasFinder<'m, 'a> {
     rel: &'m Relation,
-    imports: &'m Imports,
+    cx: &'m MatchCx<'m>,
     /// Ancestors of the node being visited; kept balanced with
     /// `leave_node`, which the traversal calls even for skipped nodes.
     path: Vec<Node<'a>>,
@@ -323,14 +503,14 @@ impl<'a> Visitor<'a> for HasFinder<'_, 'a> {
     fn enter(&mut self, node: Node<'a>) -> Flow {
         let signal = if self.found {
             Flow::Skip
-        } else if self.rel.matcher.matches(node, &self.path, self.imports) {
+        } else if self.rel.matcher.matches(node, &self.path, self.cx) {
             self.found = true;
             Flow::Skip
         } else if self
             .rel
             .stop_by
             .as_ref()
-            .is_some_and(|s| s.matches(node, &self.path, self.imports))
+            .is_some_and(|s| s.matches(node, &self.path, self.cx))
         {
             Flow::Skip
         } else {
@@ -345,15 +525,57 @@ impl<'a> Visitor<'a> for HasFinder<'_, 'a> {
     }
 }
 
-fn has<'a>(rel: &Relation, node: Node<'a>, ancestors: &[Node<'a>], imports: &Imports) -> bool {
+fn has<'a>(rel: &Relation, node: Node<'a>, ancestors: &[Node<'a>], cx: &MatchCx) -> bool {
     let mut path = ancestors.to_vec();
     path.push(node);
     let mut finder = HasFinder {
         rel,
-        imports,
+        cx,
         path,
         found: false,
     };
     walk(node, &mut finder);
     finder.found
+}
+
+struct ChildCounter<'m, 'a> {
+    matcher: &'m Matcher,
+    cx: &'m MatchCx<'m>,
+    path: Vec<Node<'a>>,
+    count: usize,
+}
+
+impl<'a> Visitor<'a> for ChildCounter<'_, 'a> {
+    fn enter(&mut self, node: Node<'a>) -> Flow {
+        // `walk` visits only the descendants of the root, never the root.
+        let signal = if node.kind().is_some() {
+            if self.matcher.matches(node, &self.path, self.cx) {
+                self.count += 1;
+            }
+            Flow::Skip
+        } else {
+            Flow::Descend
+        };
+        self.path.push(node);
+        signal
+    }
+
+    fn leave(&mut self, _node: Node<'a>) {
+        self.path.pop();
+    }
+}
+
+/// Number of direct children of `node` (nearest descendants that have a
+/// kind) matching the `children` matcher.
+fn count_children<'a>(c: &Children, node: Node<'a>, ancestors: &[Node<'a>], cx: &MatchCx) -> usize {
+    let mut path = ancestors.to_vec();
+    path.push(node);
+    let mut counter = ChildCounter {
+        matcher: &c.matcher,
+        cx,
+        path,
+        count: 0,
+    };
+    walk(node, &mut counter);
+    counter.count
 }

@@ -59,6 +59,25 @@ Each rule's settings live in a table keyed by a stable *config name* (shown by
 [`noqa-aliases`](suppression.md#aliasing-noqa-codes) covering old comments)
 never forces a config rewrite.
 
+## Rule catalog (JSON/Markdown)
+
+`konform rule --list` prints a text table. For tools and bots, ask for the
+machine-readable catalog instead; it includes your user-defined rules (KST,
+KPT) with their level, files, help, fix safety, origin and examples:
+
+```bash
+konform rule --list --format json                 # whole catalog
+konform rule --list --format json --select KST    # codes starting with KST
+konform rule --explain KST001 --format json       # one rule, same envelope
+konform rule --schema catalog                     # JSON Schema of that output
+```
+
+The output is deterministic (sorted by code, no timestamps or absolute paths),
+so it can be committed and diffed. `--format markdown` renders the same data as
+a human-readable page: `konform rule --list --format markdown > docs/rules.md`,
+plus a CI step that fails on `git diff --exit-code docs/rules.md`, gives you an
+auto-generated rules page. `--format` is ignored by `--test`.
+
 ## Sharing configuration
 
 `extend` pulls in another config file and lays this one over it, so several projects can

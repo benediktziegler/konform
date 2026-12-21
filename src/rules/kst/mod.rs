@@ -641,7 +641,9 @@ impl Rule for KstRule {
     fn catalog(&self, cfg: &toml::Value) -> Vec<RuleDoc> {
         let rules = self.rules(cfg);
         if rules.is_empty() {
-            return vec![RuleDoc::of(self)];
+            let mut doc = RuleDoc::of(self);
+            doc.meta.placeholder = true;
+            return vec![doc];
         }
         rules
             .iter()
@@ -654,6 +656,32 @@ impl Rule for KstRule {
                 explain: format!("{}\n{}", r.explain(), self.explain()),
                 tags: r.tags.clone(),
                 user_docs: r.docs.clone(),
+                meta: crate::rules::catalog::RuleMeta {
+                    level: Some(r.level),
+                    files: r.raw_files.clone(),
+                    help: r.help.clone(),
+                    origin: crate::rules::catalog::Origin::User {
+                        file: (r.source != INLINE_SOURCE).then(|| r.source.clone()),
+                    },
+                    fix: r.raw_fix.as_ref().map(|f| {
+                        if f.safe {
+                            crate::rules::catalog::FixSafety::Safe
+                        } else {
+                            crate::rules::catalog::FixSafety::Unsafe
+                        }
+                    }),
+                    examples: crate::rules::catalog::Examples {
+                        invalid: r.tests.invalid.clone(),
+                        valid: r.tests.valid.clone(),
+                        fixed: r
+                            .tests
+                            .fixed
+                            .iter()
+                            .map(|c| (c.input.clone(), c.output.clone()))
+                            .collect(),
+                    },
+                    placeholder: false,
+                },
             })
             .collect()
     }

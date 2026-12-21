@@ -86,6 +86,7 @@ konform check --fix --unsafe-fixes src/   # also apply unsafe fixes (e.g. KIS002
 konform check --output-format github .    # annotations for GitHub Actions
 konform rule --list                       # list rules
 konform rule --explain KIS001             # explain a rule
+konform rule --list --format json         # machine-readable rule catalog (or markdown)
 konform server                            # start the language server
 ```
 

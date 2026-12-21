@@ -1186,10 +1186,14 @@ fn run_rule_tests(
 }
 
 fn run_rule(args: RuleArgs, isolated: bool) {
-    if args.schema {
+    if let Some(kind) = args.schema {
+        let schema = match kind {
+            cli::SchemaKind::Rules => rules::kst::rules_schema(),
+            cli::SchemaKind::Catalog => rules::catalog::schema(),
+        };
         println!(
             "{}",
-            serde_json::to_string_pretty(&rules::kst::rules_schema()).unwrap_or_default()
+            serde_json::to_string_pretty(&schema).unwrap_or_default()
         );
         std::process::exit(0);
     }
@@ -1205,22 +1209,40 @@ fn run_rule(args: RuleArgs, isolated: bool) {
     }
     let probe = Arc::new(ModuleProbe::default());
     let all = all_rules(probe, config.config_dir.clone());
-    let all_docs: Vec<rules::RuleDoc> = all
+    // Each doc paired with its rule's `opt_in`, in rule order.
+    let all_paired: Vec<(rules::RuleDoc, bool)> = all
         .iter()
-        .flat_map(|r| r.catalog(config.rule_config(r.config_name())))
+        .flat_map(|r| {
+            r.catalog(config.rule_config(r.config_name()))
+                .into_iter()
+                .map(move |d| (d, r.opt_in()))
+        })
         .collect();
     // `--tags` narrows --list and --test only; --explain looks up any code.
-    let docs: Vec<&rules::RuleDoc> = all_docs
+    let paired: Vec<(rules::RuleDoc, bool)> = all_paired
         .iter()
-        .filter(|d| args.tags.is_empty() || d.tags.iter().any(|t| args.tags.contains(t)))
+        .filter(|(d, _)| args.tags.is_empty() || d.tags.iter().any(|t| args.tags.contains(t)))
+        .cloned()
         .collect();
+    let docs: Vec<&rules::RuleDoc> = paired.iter().map(|(d, _)| d).collect();
 
     if args.list {
-        for doc in &docs {
-            println!(
-                "{:8}  {:<10}  {:<24}  {}: {}",
-                doc.code, doc.category, doc.config_name, doc.name, doc.description,
-            );
+        match args.format {
+            cli::RuleFormat::Text => {
+                for doc in docs.iter().filter(|d| {
+                    args.select.is_empty()
+                        || args.select.iter().any(|p| d.code.starts_with(p.as_str()))
+                }) {
+                    println!(
+                        "{:8}  {:<10}  {:<24}  {}: {}",
+                        doc.code, doc.category, doc.config_name, doc.name, doc.description,
+                    );
+                }
+            }
+            fmt => {
+                let cat = rules::catalog::build(&paired, &config, &args.select);
+                print_catalog(&cat, fmt);
+            }
         }
         std::process::exit(0);
     }
@@ -1232,12 +1254,28 @@ fn run_rule(args: RuleArgs, isolated: bool) {
     }
 
     if let Some(code) = &args.explain {
-        match all_docs.iter().find(|d| d.code == code.as_str()) {
+        match all_paired
+            .iter()
+            .map(|(d, _)| d)
+            .find(|d| d.code == code.as_str())
+        {
             Some(doc) => {
-                print!(
-                    "{}",
-                    explain_output(&doc.explain, output::stdout_colors_enabled())
-                );
+                match args.format {
+                    cli::RuleFormat::Text => print!(
+                        "{}",
+                        explain_output(&doc.explain, output::stdout_colors_enabled())
+                    ),
+                    cli::RuleFormat::Markdown => println!("{}", doc.explain.trim_end()),
+                    cli::RuleFormat::Json => {
+                        let one: Vec<_> = all_paired
+                            .iter()
+                            .filter(|(d, _)| d.code == doc.code)
+                            .cloned()
+                            .collect();
+                        let cat = rules::catalog::build(&one, &config, &[]);
+                        print_catalog(&cat, cli::RuleFormat::Json);
+                    }
+                }
                 std::process::exit(0);
             }
             None => {
@@ -1250,6 +1288,13 @@ fn run_rule(args: RuleArgs, isolated: bool) {
 
     eprintln!("Use --list, --explain <CODE>, --test or --schema.");
     std::process::exit(1);
+}
+
+fn print_catalog(cat: &rules::catalog::Catalog, format: cli::RuleFormat) {
+    match format {
+        cli::RuleFormat::Markdown => print!("{}", rules::catalog::render_markdown(cat)),
+        _ => println!("{}", serde_json::to_string_pretty(cat).unwrap_or_default()),
+    }
 }
 
 /// What `rule --explain` prints: the Markdown rendered for a colour terminal,

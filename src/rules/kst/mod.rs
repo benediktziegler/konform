@@ -25,6 +25,7 @@ pub use schema::rules_schema;
 
 use super::kpt::{glob_matches, resolve_path};
 use super::scope::offset_to_line_col;
+use super::user_rule::{run_detection_cases, UserRuleDocs};
 use super::{has_noqa, FileContext, Rule, RuleDoc, SelfTestReport};
 use crate::types::{Level, Violation};
 use anyhow::Result;
@@ -56,6 +57,12 @@ struct RawRule {
     fix: Option<RawFix>,
     #[serde(default)]
     test: RawTests,
+    /// Free-form labels for `rule --tags`; never affect matching.
+    #[serde(default)]
+    tags: Vec<String>,
+    /// Rationale and references; never affect matching.
+    #[serde(default)]
+    docs: UserRuleDocs,
 }
 
 /// Embedded self-tests, run by `konform rule --test`. They never affect what
@@ -101,6 +108,8 @@ struct CompiledRule {
     raw_fix: Option<RawFix>,
     fix: Option<Fix>,
     tests: RawTests,
+    tags: Vec<String>,
+    docs: UserRuleDocs,
 }
 
 impl CompiledRule {
@@ -133,6 +142,7 @@ impl CompiledRule {
             };
             out.push_str(&format!("- **Fix:** {action} ({safety})\n"));
         }
+        out.push_str(&self.docs.explain_lines(&self.tags));
         out
     }
 
@@ -253,6 +263,8 @@ fn compile_rules(
             help,
             fix: raw_fix,
             test,
+            tags,
+            docs,
         } = raw;
         let mut skip = |why: &str| errors.push(format!("{source}: rule '{id}': {why}"));
 
@@ -316,6 +328,8 @@ fn compile_rules(
             raw_fix,
             fix,
             tests: test,
+            tags,
+            docs,
         });
     }
     out
@@ -587,37 +601,14 @@ impl Rule for KstRule {
                     passed: 0,
                     failures: vec![],
                 };
-                let cases = rule
-                    .tests
-                    .valid
-                    .iter()
-                    .enumerate()
-                    .map(|(i, src)| (format!("valid[{i}]"), src, false))
-                    .chain(
-                        rule.tests
-                            .invalid
-                            .iter()
-                            .enumerate()
-                            .map(|(i, src)| (format!("invalid[{i}]"), src, true)),
-                    );
-                for (label, src, want_violation) in cases {
+                run_detection_cases(&mut report, &rule.tests.valid, &rule.tests.invalid, |src| {
                     // `files` is deliberately ignored: a snippet has no path.
-                    let ctx = FileContext::from_source(PathBuf::from("snippet.py"), src.clone());
-                    let outcome = if !ctx.has_valid_syntax() {
-                        Err("snippet does not parse".to_owned())
-                    } else {
-                        let hits = run_rules(&ctx, vec![rule]).len();
-                        match (want_violation, hits) {
-                            (true, 0) => Err("expected a violation, found none".to_owned()),
-                            (false, 0) | (true, _) => Ok(()),
-                            (false, n) => Err(format!("expected no violation, found {n}")),
-                        }
-                    };
-                    match outcome {
-                        Ok(()) => report.passed += 1,
-                        Err(why) => report.failures.push(format!("{label}: {why}")),
+                    let ctx = FileContext::from_source(PathBuf::from("snippet.py"), src.to_owned());
+                    if !ctx.has_valid_syntax() {
+                        return Err("snippet does not parse".to_owned());
                     }
-                }
+                    Ok(run_rules(&ctx, vec![rule]).len())
+                });
                 for (i, case) in rule.tests.fixed.iter().enumerate() {
                     match fix_snippet(rule, &case.input) {
                         Ok(out) if out == case.output => report.passed += 1,
@@ -661,6 +652,8 @@ impl Rule for KstRule {
                 name: "User structural rule".to_owned(),
                 description: r.message.clone(),
                 explain: format!("{}\n{}", r.explain(), self.explain()),
+                tags: r.tags.clone(),
+                user_docs: r.docs.clone(),
             })
             .collect()
     }
@@ -755,6 +748,26 @@ impl Rule for KstRule {
                         [rules.test]\n\
                         valid   = [\"import pytest\\n@pytest.fixture\\ndef f():\\n    return 1\\n\"]\n\
                         invalid = [\"import pytest\\n@pytest.fixture\\ndef f():\\n    assert 1\\n\"]\n\
+                        ```",
+                },
+                DocSection {
+                    title: "Documenting rules",
+                    body: "Rules can carry `tags` (free-form labels, filterable with \
+                        `konform rule --list --tags a,b`) and a `docs` table with a `rationale` \
+                        and `see` references, both shown by `konform rule --explain`. They are \
+                        documentation only: they do not affect matching and are not part of the \
+                        cache fingerprint. Older konform versions reject these keys in \
+                        `[[rules]]`.\n\n\
+                        ```toml\n\
+                        [[rules]]\n\
+                        id      = \"KST001\"\n\
+                        message = \"No `assert` in pytest fixtures\"\n\
+                        tags    = [\"tests\", \"pytest\"]\n\
+                        match   = { kind = \"assert\", inside = { decorated_with = \"pytest.fixture\" } }\n\
+                        \n\
+                        [rules.docs]\n\
+                        rationale = \"Asserts are stripped under `python -O`.\"\n\
+                        see       = [\"https://example.com/testing-guide\"]\n\
                         ```",
                 },
                 DocSection {
@@ -1922,6 +1935,49 @@ invalid = ["x = 1\n", "def (:\n", "assert 1\n"]
         assert_eq!(
             rule().fingerprint(&cfg(&bare)),
             rule().fingerprint(&cfg(&tested))
+        );
+    }
+
+    #[test]
+    fn tags_and_docs_do_not_change_the_fingerprint() {
+        let bare = one("match = { kind = \"assert\" }");
+        let documented = format!(
+            "{bare}tags = [\"a\"]\n[rules.docs]\nrationale = \"why\"\nsee = [\"https://x\"]\n"
+        );
+        assert_eq!(
+            rule().fingerprint(&cfg(&bare)),
+            rule().fingerprint(&cfg(&documented))
+        );
+    }
+
+    #[test]
+    fn unknown_docs_key_is_a_config_error() {
+        let toml = one("match = { kind = \"assert\" }\n[rules.docs]\nreason = \"x\"");
+        assert_eq!(rule().config_errors(&cfg(&toml)).len(), 1);
+    }
+
+    #[test]
+    fn explain_shows_tags_rationale_and_see() {
+        let toml = one(
+            "tags = [\"style\", \"tests\"]\nmatch = { kind = \"assert\" }\n[rules.docs]\nrationale = \"Because.\"\nsee = [\"https://x\", \"ADR-1\"]",
+        );
+        let doc = rule().catalog(&cfg(&toml)).remove(0);
+        assert_eq!(doc.tags, ["style", "tests"]);
+        assert_eq!(doc.user_docs.rationale.as_deref(), Some("Because."));
+        assert!(
+            doc.explain.contains("- **Tags:** `style`, `tests`"),
+            "{}",
+            doc.explain
+        );
+        assert!(
+            doc.explain.contains("- **Rationale:** Because."),
+            "{}",
+            doc.explain
+        );
+        assert!(
+            doc.explain.contains("- **See:** https://x, ADR-1"),
+            "{}",
+            doc.explain
         );
     }
 

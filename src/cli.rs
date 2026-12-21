@@ -485,9 +485,17 @@ pub struct RuleArgs {
     #[arg(long, default_value_t = false)]
     pub schema: bool,
 
-    /// Run the `test.valid` / `test.invalid` snippets embedded in user rules.
+    /// Run the `test.valid` / `test.invalid` snippets embedded in user rules
+    /// (KST rules and KPT patterns).
     ///
     /// Exits 1 if any snippet fails, 2 if a rule definition is invalid.
     #[arg(long, default_value_t = false)]
     pub test: bool,
+
+    /// Only consider user rules carrying any of these tags (comma-separated).
+    ///
+    /// Applies to --list and --test; built-in rules have no tags, so they are
+    /// left out. Tags are case-sensitive.
+    #[arg(long, value_delimiter = ',')]
+    pub tags: Vec<String>,
 }

@@ -106,6 +106,22 @@ valid   = ["import pytest\n@pytest.fixture\ndef f():\n    return 1\n"]
 invalid = ["import pytest\n@pytest.fixture\ndef f():\n    assert 1\n"]
 ```
 
+## Documenting rules
+
+Rules can carry `tags` (free-form labels, filterable with `konform rule --list --tags a,b`) and a `docs` table with a `rationale` and `see` references, both shown by `konform rule --explain`. They are documentation only: they do not affect matching and are not part of the cache fingerprint. Older konform versions reject these keys in `[[rules]]`.
+
+```toml
+[[rules]]
+id      = "KST001"
+message = "No `assert` in pytest fixtures"
+tags    = ["tests", "pytest"]
+match   = { kind = "assert", inside = { decorated_with = "pytest.fixture" } }
+
+[rules.docs]
+rationale = "Asserts are stripped under `python -O`."
+see       = ["https://example.com/testing-guide"]
+```
+
 ## Fixes
 
 Add a `fix` table to make a rule fixable. `replace` is a template for the matched node; `delete = true` removes the matched statement (an expression on its own line, like `breakpoint()`, counts), leaving `pass` when the block would be empty. Fixes are **unsafe** (applied only with `--unsafe-fixes`) unless the rule sets `safe = true`, since konform can't know what a hand-written rewrite does.

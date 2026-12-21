@@ -1133,10 +1133,15 @@ fn run_ast(args: cli::AstArgs) {
     }
 }
 
-fn run_rule_tests(config: &config::Config, all: &[Box<dyn rules::Rule>]) -> ! {
+fn run_rule_tests(
+    config: &config::Config,
+    all: &[Box<dyn rules::Rule>],
+    only: Option<&std::collections::HashSet<&str>>,
+) -> ! {
     let reports: Vec<_> = all
         .iter()
         .flat_map(|r| r.self_tests(config.rule_config(r.config_name())))
+        .filter(|r| only.is_none_or(|codes| codes.contains(r.code.as_str())))
         .collect();
     let mut failed = 0;
     for r in &reports {
@@ -1167,6 +1172,14 @@ fn run_rule_tests(config: &config::Config, all: &[Box<dyn rules::Rule>]) -> ! {
         }
     }
     if reports.is_empty() {
+        if only.is_some() {
+            // A typo in --tags must not pass as "nothing to test".
+            eprintln!(
+                "{} no user-defined rule carries any of the given tags",
+                output::paint_stderr("error:", |s| s.red().bold().to_string())
+            );
+            std::process::exit(2);
+        }
         println!("No user-defined rules found.");
     }
     std::process::exit(i32::from(failed > 0));
@@ -1192,9 +1205,14 @@ fn run_rule(args: RuleArgs, isolated: bool) {
     }
     let probe = Arc::new(ModuleProbe::default());
     let all = all_rules(probe, config.config_dir.clone());
-    let docs: Vec<rules::RuleDoc> = all
+    let all_docs: Vec<rules::RuleDoc> = all
         .iter()
         .flat_map(|r| r.catalog(config.rule_config(r.config_name())))
+        .collect();
+    // `--tags` narrows --list and --test only; --explain looks up any code.
+    let docs: Vec<&rules::RuleDoc> = all_docs
+        .iter()
+        .filter(|d| args.tags.is_empty() || d.tags.iter().any(|t| args.tags.contains(t)))
         .collect();
 
     if args.list {
@@ -1209,11 +1227,12 @@ fn run_rule(args: RuleArgs, isolated: bool) {
 
     if args.test {
         exit_on_config_errors(&config, &all);
-        run_rule_tests(&config, &all);
+        let codes: std::collections::HashSet<&str> = docs.iter().map(|d| d.code.as_str()).collect();
+        run_rule_tests(&config, &all, (!args.tags.is_empty()).then_some(&codes));
     }
 
     if let Some(code) = &args.explain {
-        match docs.iter().find(|d| d.code == code.as_str()) {
+        match all_docs.iter().find(|d| d.code == code.as_str()) {
             Some(doc) => {
                 print!(
                     "{}",

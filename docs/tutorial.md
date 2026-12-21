@@ -28,6 +28,20 @@ $ konform check .             # lint the current directory
 
 `check` is the default subcommand, so `konform src/` works too.
 
+## Check only a change
+
+Report only violations on lines a change added or modified, for example to adopt
+konform on a legacy code base or to gate a pull request:
+
+```console
+$ konform check --changed-since origin/main    # branch, staged, unstaged and untracked changes
+$ git diff -U0 origin/main | konform check --diff-file -
+```
+
+A violation counts when any line of its span is changed. Files outside the change are
+not linted. With `--fix`, fixes still apply to whole files, but only to files in the
+change.
+
 ## Fix violations
 
 ```console

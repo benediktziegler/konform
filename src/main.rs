@@ -1,6 +1,6 @@
 use konform::{
-    cache, cli, cli_docs, config, engine, git, lsp, markdown, module_probe, output, rules, theme,
-    types,
+    cache, cli, cli_docs, config, diff_scope, engine, git, lsp, markdown, module_probe, output,
+    rules, theme, types,
 };
 
 use cache::Cache;
@@ -87,8 +87,16 @@ fn changed_files_for(
     level: Level,
     changed_files_level: Level,
     output_format: OutputFormat,
+    scoped: bool,
 ) -> ChangedFiles {
-    if reported.is_empty() || (changed_files_level == level && output_format != OutputFormat::Zuul)
+    if scoped {
+        // A change scope replaces git change detection: everything reported
+        // is on a changed line.
+        ChangedFiles {
+            files: reported.keys().cloned().collect(),
+        }
+    } else if reported.is_empty()
+        || (changed_files_level == level && output_format != OutputFormat::Zuul)
     {
         ChangedFiles::default()
     } else {
@@ -371,9 +379,58 @@ fn parse_per_file_ignores(specs: &[String]) -> HashMap<String, Vec<String>> {
 // Subcommand handlers
 // ---------------------------------------------------------------------------
 
+/// The change scope from `--changed-since` / `--diff-file`, exiting 2 on error.
+fn changed_scope(args: &CheckArgs) -> Option<diff_scope::ChangedLines> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let fail = |msg: String| -> ! {
+        eprintln!(
+            "{} {msg}",
+            output::paint_stderr("error:", |s| s.red().bold().to_string())
+        );
+        std::process::exit(2);
+    };
+    if let Some(rev) = &args.changed_since {
+        return Some(git::changed_lines_since(rev, &cwd).unwrap_or_else(|e| fail(e)));
+    }
+    let patch = args.diff_file.as_ref()?;
+    let text = if patch.as_os_str() == "-" {
+        let mut buf = String::new();
+        if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
+            fail(format!("could not read the diff from stdin: {e}"));
+        }
+        buf
+    } else {
+        std::fs::read_to_string(patch)
+            .unwrap_or_else(|e| fail(format!("could not read {}: {e}", patch.display())))
+    };
+    let scope = git::changed_lines_from_diff(&text, &cwd);
+    let missing = scope.missing_files();
+    if let Some(first) = missing.first() {
+        eprintln!(
+            "{} {} file(s) in the diff do not exist (first: {}); are its paths relative to the repository root?",
+            output::paint_stderr("warning:", |s| s.yellow().bold().to_string()),
+            missing.len(),
+            first.display()
+        );
+    }
+    Some(scope)
+}
+
 fn run_check(args: CheckArgs, isolated: bool) {
     // Detect stdin mode: "-" in FILE_PATHS.
     let wants_stdin = args.common.file_paths.iter().any(|p| p.as_os_str() == "-");
+    if wants_stdin
+        && args
+            .diff_file
+            .as_deref()
+            .is_some_and(|p| p.as_os_str() == "-")
+    {
+        eprintln!(
+            "{} `--diff-file -` and `-` in FILE_PATHS both read stdin",
+            output::paint_stderr("error:", |s| s.red().bold().to_string())
+        );
+        std::process::exit(2);
+    }
     let stdin_display = args
         .stdin_filename
         .clone()
@@ -389,6 +446,8 @@ fn run_check(args: CheckArgs, isolated: bool) {
         .find(|p| p.as_os_str() != "-")
         .or(args.stdin_filename.as_ref())
         .or(wants_stdin.then_some(&cwd))
+        // `--changed-since`/`--diff-file` without FILE_PATHS lint `.`.
+        .or(args.common.file_paths.is_empty().then_some(&cwd))
         .map(|p| p.as_path());
     let mut config = if isolated {
         config::Config::default()
@@ -414,13 +473,24 @@ fn run_check(args: CheckArgs, isolated: bool) {
     let output_filter = config.output.filter(output_format, args.show_level);
 
     // Walk only real (non-stdin) paths; "-" is not a filesystem path.
-    let all_file_paths: Vec<PathBuf> = args
-        .common
-        .file_paths
+    let default_paths = [PathBuf::from(".")];
+    let walk_roots: &[PathBuf] = if args.common.file_paths.is_empty() {
+        &default_paths
+    } else {
+        &args.common.file_paths
+    };
+    let mut all_file_paths: Vec<PathBuf> = walk_roots
         .iter()
         .filter(|p| p.as_os_str() != "-")
         .flat_map(|p| walk_python_files(p, &config))
         .collect();
+
+    // --changed-since / --diff-file: narrow the files to those the change
+    // touches; violations are narrowed to its lines after the check pass.
+    let mut scope = changed_scope(&args);
+    if let Some(scope) = &scope {
+        all_file_paths.retain(|p| scope.contains_file(p));
+    }
 
     // Read stdin once here so every code path below (--show-files, --diff,
     // --fix, check) works from the same in-memory buffer.
@@ -617,6 +687,10 @@ Check `[tool.konform] python` (or your virtualenv) and try again.",
                             file_path.display()
                         );
                         cache.invalidate(file_path);
+                        // Fixes may shift lines: carry the changed lines along.
+                        if let Some(scope) = &mut scope {
+                            scope.remap(file_path, &source, &new_source);
+                        }
                         fixed_any = true;
                     }
                 }
@@ -692,6 +766,19 @@ Check `[tool.konform] python` (or your virtualenv) and try again.",
 
     let _ = cache.persist();
 
+    // Keep only violations that overlap the changed lines. Stdin input is
+    // filtered only when `--stdin-filename` says which file it is.
+    if let Some(scope) = &scope {
+        let unnamed_stdin = wants_stdin && args.stdin_filename.is_none();
+        violations.retain(|key, viols| {
+            if unnamed_stdin && *key == stdin_display.to_string_lossy() {
+                return true;
+            }
+            viols.retain(|v| scope.overlaps(Path::new(key), v.line, v.end_line));
+            !viols.is_empty()
+        });
+    }
+
     // ── --add-noqa: annotate violations in-place, then exit 0 ──────────────────
     if args.add_noqa {
         let stdin_key = stdin_display.to_string_lossy().into_owned();
@@ -747,7 +834,13 @@ after a `\\` continuation); suppress it on another line or fix it",
     let reported = violations;
 
     let changed_files_level = args.changed_files_level.unwrap_or(level);
-    let changed_files = changed_files_for(&reported, level, changed_files_level, output_format);
+    let changed_files = changed_files_for(
+        &reported,
+        level,
+        changed_files_level,
+        output_format,
+        scope.is_some(),
+    );
     let exit_code = exit_code_for(&reported, &changed_files, level, changed_files_level);
     let (shown, hidden) = visible(&reported, &output_filter);
     print_violations(&shown, hidden, output_format, &active_rules);
@@ -1688,7 +1781,7 @@ mod noqa_tests {
             (&some, Level::Error, OutputFormat::Full),
             (&some, Level::Error, OutputFormat::Json),
         ] {
-            let changed = changed_files_for(reported, Level::Error, changed_level, format);
+            let changed = changed_files_for(reported, Level::Error, changed_level, format, false);
             assert!(changed.files.is_empty());
         }
     }
@@ -1701,7 +1794,7 @@ mod noqa_tests {
             (Level::Error, OutputFormat::Zuul),
         ] {
             // Whatever git reports here, it must match a direct query.
-            let changed = changed_files_for(&some, Level::Error, changed_level, format);
+            let changed = changed_files_for(&some, Level::Error, changed_level, format, false);
             assert_eq!(changed.files, get_changed_files().files);
         }
     }

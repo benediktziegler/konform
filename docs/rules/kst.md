@@ -65,11 +65,15 @@ A `match` is a table whose conditions must **all** hold:
 
 | Key | Meaning |
 | --- | --- |
-| `kind` | node kind, or a list (any of): `function` `class` `lambda` `assert` `assign` `import` `return` `raise` `yield` `try` `with` `for` `while` `if` `call` `await` `name` `attribute` |
+| `kind` | node kind, or a list (any of): `function` `class` `lambda` `assert` `assign` `import` `return` `raise` `yield` `try` `with` `for` `while` `if` `break` `continue` `call` `await` `name` `attribute` |
 | `name` | regex searched in the node's identifier (anchor it with `^…$`) |
 | `qualname` | import-resolved dotted name of a `name` / `attribute` node |
 | `callee` | import-resolved dotted name of a call's function |
 | `decorated_with` | import-resolved decorator name(s) on a function or class |
+| `arg` | some argument of a `call` satisfies all given fields: `name` (regex on a keyword argument's name), `position` (0-based index among the positional arguments), `value` (regex on the argument's source text, quotes included). `name` and `position` can't be combined |
+| `param` | `{ name = "regex" }`: some parameter of a function or lambda has a matching name (any kind, without stars) |
+| `condition` | regex on the source text of a `while` / `if` test |
+| `children` | `{ match = {…}, count = n }` or `min` / `max`: number of direct children (as `konform ast` shows them) that match; at least one by default |
 | `inside` | some ancestor matches |
 | `has` | some descendant matches |
 | `not` | the node does not match |
@@ -77,12 +81,13 @@ A `match` is a table whose conditions must **all** hold:
 
 ## Writing rules
 
-`konform ast FILE` prints the tree exactly as KST sees it. Each line is a node you can match with `kind`, with its position and the values the conditions compare against (`name`, import-resolved `qualname` / `callee`, `decorators`):
+`konform ast FILE` prints the tree exactly as KST sees it. Each line is a node you can match with `kind`, with its position and the values the conditions compare against (`name`, import-resolved `qualname` / `callee`, `decorators`, and each call's `args`, each function's `params` and each `while` / `if` `condition`):
 
 ```text
 $ konform ast tests/conftest.py
 import 1:1
-function 5:5  name=my_fixture  decorators=[pytest.fixture]
+function 5:5  name=my_fixture  params=[request]  decorators=[pytest.fixture]
+  call 6:9  name=getfixturevalue  args=['db']
   assert 8:5
 ```
 
@@ -128,6 +133,40 @@ Placeholders: `{text}` (the node's source), `{name}` (its identifier, as matched
 
 ```toml
 match = { kind = "assert", inside = { decorated_with = "pytest.fixture", stop_by = { kind = "function" } } }
+```
+
+## Arguments, parameters, conditions, children
+
+These match syntax only; nothing is evaluated. String values are regex searches, so anchor them with `^…$`. `arg` only applies to calls; to test a decorator's arguments, match the decorator call itself with `callee`. A bare `@retry` has no call, so no arguments.
+
+Autouse fixtures:
+
+```toml
+match = { callee = "pytest.fixture", arg = { name = "^autouse$", value = "^True$" } }
+```
+
+Retries without a `stop`:
+
+```toml
+match = { callee = "tenacity.retry", not = { arg = { name = "^stop$" } } }
+```
+
+Endless loops (`while True` that never leaves):
+
+```toml
+match = { kind = "while", condition = "^True$", not = { has = { kind = ["break", "return", "raise"], stop_by = { kind = ["for", "while", "function", "lambda", "class"] } } } }
+```
+
+A function with a given parameter:
+
+```toml
+match = { kind = "function", param = { name = "^logger_fixture$" } }
+```
+
+A class with exactly one test method (methods nested inside other functions are not direct children):
+
+```toml
+match = { kind = "class", children = { match = { kind = "function", name = "^test_" }, count = 1 } }
 ```
 
 ## Name resolution

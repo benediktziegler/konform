@@ -71,6 +71,38 @@ impl<'a> Visitor<'a> for Dumper<'_> {
                 row.push_str(&format!("  decorators=[{}]", decorators.join(", ")));
             }
         }
+        if kind == Kind::Call {
+            let args: Vec<String> = node
+                .arguments()
+                .iter()
+                .map(|a| {
+                    let v = brief(a.value.text(self.source));
+                    match a.name {
+                        Some(n) => format!("{n}={v}"),
+                        None => v,
+                    }
+                })
+                .collect();
+            if !args.is_empty() {
+                row.push_str(&format!("  args=[{}]", args.join(", ")));
+            }
+        }
+        if matches!(kind, Kind::Function | Kind::Lambda) {
+            let params: Vec<String> = node
+                .params()
+                .iter()
+                .map(|p| format!("{}{}", p.stars, p.name))
+                .collect();
+            if !params.is_empty() {
+                row.push_str(&format!("  params=[{}]", params.join(", ")));
+            }
+        }
+        if let Some(span) = node.condition_span() {
+            let text = brief(span.text(self.source));
+            if !text.is_empty() {
+                row.push_str(&format!("  condition={text}"));
+            }
+        }
         self.out.push_str(&row);
         self.out.push('\n');
         self.shown.push(true);
@@ -79,6 +111,17 @@ impl<'a> Visitor<'a> for Dumper<'_> {
 
     fn leave(&mut self, _node: Node<'a>) {
         self.shown.pop();
+    }
+}
+
+/// Source text on one line, cut to 40 characters.
+fn brief(text: &str) -> String {
+    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() > 40 {
+        let cut: String = one_line.chars().take(40).collect();
+        format!("{cut}…")
+    } else {
+        one_line
     }
 }
 
@@ -112,6 +155,19 @@ mod tests {
             lines.contains(&"    attribute 6:5  name=skip  qualname=pytest.skip"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn shows_args_params_and_conditions() {
+        let out = run("import pytest\n\n@pytest.fixture(scope='x')\ndef f(self, *args, c, **kw):\n    g = lambda q: 1\n    while True:\n        h(1, k=2, *xs, **kw)\n").unwrap();
+        assert!(
+            out.contains("call 3:2  name=fixture  callee=pytest.fixture  args=[scope='x']"),
+            "{out}"
+        );
+        assert!(out.contains("  params=[self, *args, c, **kw]"), "{out}");
+        assert!(out.contains("lambda 5:9  params=[q]"), "{out}");
+        assert!(out.contains("while 6:5  condition=True"), "{out}");
+        assert!(out.contains("args=[1, k=2, *xs, **kw]"), "{out}");
     }
 
     #[test]

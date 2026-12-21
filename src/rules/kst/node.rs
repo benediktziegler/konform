@@ -9,7 +9,7 @@
 //! (enforced by `no_parser_types_outside_adapter` in `mod.rs`).
 
 use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, TraversalSignal};
-use ruff_python_ast::{AnyNodeRef, Expr, ModModule, Stmt};
+use ruff_python_ast::{AnyNodeRef, ArgOrKeyword, Expr, ModModule, Parameters, Stmt};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 // ---------------------------------------------------------------------------
@@ -37,6 +37,8 @@ pub(super) enum Kind {
     For,
     While,
     If,
+    Break,
+    Continue,
     Call,
     Await,
     Name,
@@ -59,6 +61,8 @@ impl Kind {
         ("for", Kind::For),
         ("while", Kind::While),
         ("if", Kind::If),
+        ("break", Kind::Break),
+        ("continue", Kind::Continue),
         ("call", Kind::Call),
         ("await", Kind::Await),
         ("name", Kind::Name),
@@ -91,6 +95,32 @@ impl From<TextRange> for Span {
             end: r.end().to_u32(),
         }
     }
+}
+
+impl Span {
+    /// The source text this span covers.
+    pub(super) fn text(self, src: &str) -> &str {
+        &src[self.start as usize..self.end as usize]
+    }
+}
+
+/// One argument of a call.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Arg<'a> {
+    /// Keyword name; `None` for positional arguments and `**kwargs`.
+    pub name: Option<&'a str>,
+    /// 0-based index among the positional arguments (`*xs` counts).
+    pub position: Option<usize>,
+    /// The argument's value (for `*xs` / `**kw`, including the stars).
+    pub value: Span,
+}
+
+/// One parameter of a function or lambda.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Param<'a> {
+    pub name: &'a str,
+    /// `"*"` / `"**"` for variadics, else empty (display only).
+    pub stars: &'static str,
 }
 
 // ---------------------------------------------------------------------------
@@ -131,6 +161,8 @@ impl<'a> Node<'a> {
             AnyNodeRef::StmtFor(_) => Kind::For,
             AnyNodeRef::StmtWhile(_) => Kind::While,
             AnyNodeRef::StmtIf(_) => Kind::If,
+            AnyNodeRef::StmtBreak(_) => Kind::Break,
+            AnyNodeRef::StmtContinue(_) => Kind::Continue,
             AnyNodeRef::ExprCall(_) => Kind::Call,
             AnyNodeRef::ExprAwait(_) => Kind::Await,
             AnyNodeRef::ExprName(_) => Kind::Name,
@@ -172,6 +204,81 @@ impl<'a> Node<'a> {
             start: r.start().to_u32() + 1,
             end: r.end().to_u32() - 1,
         })
+    }
+
+    /// A call's arguments in source order (empty for other nodes).
+    pub(super) fn arguments(self) -> Vec<Arg<'a>> {
+        let AnyNodeRef::ExprCall(c) = self.0 else {
+            return vec![];
+        };
+        let mut index = 0;
+        c.arguments
+            .iter_source_order()
+            .map(|a| match a {
+                ArgOrKeyword::Arg(e) => {
+                    index += 1;
+                    Arg {
+                        name: None,
+                        position: Some(index - 1),
+                        value: e.range().into(),
+                    }
+                }
+                ArgOrKeyword::Keyword(k) => match &k.arg {
+                    Some(id) => Arg {
+                        name: Some(id.as_str()),
+                        position: None,
+                        value: k.value.range().into(),
+                    },
+                    None => Arg {
+                        name: None,
+                        position: None,
+                        value: k.range().into(),
+                    },
+                },
+            })
+            .collect()
+    }
+
+    /// The parameters of a function or lambda in source order (empty for
+    /// other nodes).
+    pub(super) fn params(self) -> Vec<Param<'a>> {
+        let params: Option<&'a Parameters> = match self.0 {
+            AnyNodeRef::StmtFunctionDef(f) => Some(&f.parameters),
+            AnyNodeRef::ExprLambda(l) => l.parameters.as_deref(),
+            _ => None,
+        };
+        let Some(params) = params else {
+            return vec![];
+        };
+        params
+            .into_iter()
+            .map(|p| {
+                let stars = if !p.is_variadic() {
+                    ""
+                } else if params
+                    .vararg
+                    .as_ref()
+                    .is_some_and(|v| v.range() == p.as_parameter().range())
+                {
+                    "*"
+                } else {
+                    "**"
+                };
+                Param {
+                    name: p.name().as_str(),
+                    stars,
+                }
+            })
+            .collect()
+    }
+
+    /// The test expression of a `while` or `if`.
+    pub(super) fn condition_span(self) -> Option<Span> {
+        match self.0 {
+            AnyNodeRef::StmtWhile(w) => Some(w.test.range().into()),
+            AnyNodeRef::StmtIf(i) => Some(i.test.range().into()),
+            _ => None,
+        }
     }
 
     /// A call's function expression.

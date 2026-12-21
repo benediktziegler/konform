@@ -30,7 +30,7 @@ use crate::types::{Level, Violation};
 use anyhow::Result;
 use fix::{Edit, Fix, RawFix};
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use matcher::{Matcher, RawMatcher};
+use matcher::{MatchCx, Matcher, RawMatcher};
 use node::{walk, Flow, Node, Visitor};
 use resolve::Imports;
 use serde::Deserialize;
@@ -452,7 +452,11 @@ struct Hit<'a> {
 impl<'a> Visitor<'a> for Walker<'a> {
     fn enter(&mut self, node: Node<'a>) -> Flow {
         for rule in &self.active {
-            if !rule.matcher.matches(node, &self.path, &self.imports) {
+            let cx = MatchCx {
+                imports: &self.imports,
+                source: &self.ctx.source,
+            };
+            if !rule.matcher.matches(node, &self.path, &cx) {
                 continue;
             }
             let span = node.report_span(&self.ctx.source);
@@ -706,11 +710,15 @@ impl Rule for KstRule {
                     body: "A `match` is a table whose conditions must **all** hold:\n\n\
                         | Key | Meaning |\n\
                         | --- | --- |\n\
-                        | `kind` | node kind, or a list (any of): `function` `class` `lambda` `assert` `assign` `import` `return` `raise` `yield` `try` `with` `for` `while` `if` `call` `await` `name` `attribute` |\n\
+                        | `kind` | node kind, or a list (any of): `function` `class` `lambda` `assert` `assign` `import` `return` `raise` `yield` `try` `with` `for` `while` `if` `break` `continue` `call` `await` `name` `attribute` |\n\
                         | `name` | regex searched in the node's identifier (anchor it with `^…$`) |\n\
                         | `qualname` | import-resolved dotted name of a `name` / `attribute` node |\n\
                         | `callee` | import-resolved dotted name of a call's function |\n\
                         | `decorated_with` | import-resolved decorator name(s) on a function or class |\n\
+                        | `arg` | some argument of a `call` satisfies all given fields: `name` (regex on a keyword argument's name), `position` (0-based index among the positional arguments), `value` (regex on the argument's source text, quotes included). `name` and `position` can't be combined |\n\
+                        | `param` | `{ name = \"regex\" }`: some parameter of a function or lambda has a matching name (any kind, without stars) |\n\
+                        | `condition` | regex on the source text of a `while` / `if` test |\n\
+                        | `children` | `{ match = {…}, count = n }` or `min` / `max`: number of direct children (as `konform ast` shows them) that match; at least one by default |\n\
                         | `inside` | some ancestor matches |\n\
                         | `has` | some descendant matches |\n\
                         | `not` | the node does not match |\n\
@@ -721,11 +729,13 @@ impl Rule for KstRule {
                     body: "`konform ast FILE` prints the tree exactly as KST sees it. Each line is a \
                         node you can match with `kind`, with its position and the values the \
                         conditions compare against (`name`, import-resolved `qualname` / `callee`, \
-                        `decorators`):\n\n\
+                        `decorators`, and each call's `args`, each function's `params` and each \
+                        `while` / `if` `condition`):\n\n\
                         ```text\n\
                         $ konform ast tests/conftest.py\n\
                         import 1:1\n\
-                        function 5:5  name=my_fixture  decorators=[pytest.fixture]\n\
+                        function 5:5  name=my_fixture  params=[request]  decorators=[pytest.fixture]\n\
+                        \x20 call 6:9  name=getfixturevalue  args=['db']\n\
                         \x20 assert 8:5\n\
                         ```",
                 },
@@ -788,6 +798,34 @@ impl Rule for KstRule {
                         helper functions nested in a fixture:\n\n\
                         ```toml\n\
                         match = { kind = \"assert\", inside = { decorated_with = \"pytest.fixture\", stop_by = { kind = \"function\" } } }\n\
+                        ```",
+                },
+                DocSection {
+                    title: "Arguments, parameters, conditions, children",
+                    body: "These match syntax only; nothing is evaluated. String values are regex \
+                        searches, so anchor them with `^…$`. `arg` only applies to calls; to test \
+                        a decorator's arguments, match the decorator call itself with `callee`. A \
+                        bare `@retry` has no call, so no arguments.\n\n\
+                        Autouse fixtures:\n\n\
+                        ```toml\n\
+                        match = { callee = \"pytest.fixture\", arg = { name = \"^autouse$\", value = \"^True$\" } }\n\
+                        ```\n\n\
+                        Retries without a `stop`:\n\n\
+                        ```toml\n\
+                        match = { callee = \"tenacity.retry\", not = { arg = { name = \"^stop$\" } } }\n\
+                        ```\n\n\
+                        Endless loops (`while True` that never leaves):\n\n\
+                        ```toml\n\
+                        match = { kind = \"while\", condition = \"^True$\", not = { has = { kind = [\"break\", \"return\", \"raise\"], stop_by = { kind = [\"for\", \"while\", \"function\", \"lambda\", \"class\"] } } } }\n\
+                        ```\n\n\
+                        A function with a given parameter:\n\n\
+                        ```toml\n\
+                        match = { kind = \"function\", param = { name = \"^logger_fixture$\" } }\n\
+                        ```\n\n\
+                        A class with exactly one test method (methods nested inside other \
+                        functions are not direct children):\n\n\
+                        ```toml\n\
+                        match = { kind = \"class\", children = { match = { kind = \"function\", name = \"^test_\" }, count = 1 } }\n\
                         ```",
                 },
                 DocSection {
@@ -1388,6 +1426,165 @@ match = { all = [{ kind = "function" }, { name = "^_" }] }
         assert_eq!(hits(toml, src), [("KST015".into(), 4)]);
     }
 
+    // ── arg, param, condition, children ───────────────────────────────────
+
+    fn m(matcher: &str) -> String {
+        format!("[[rules]]\nid = \"KST900\"\nmessage = \"m\"\nmatch = {matcher}\n")
+    }
+
+    #[test]
+    fn arg_finds_decorator_keyword_arguments() {
+        let rules = m(
+            "{ callee = \"pytest.fixture\", arg = { name = \"^autouse$\", value = \"^True$\" } }",
+        );
+        let src = "import pytest\n\n@pytest.fixture(autouse=True)\ndef a(): ...\n\n@pytest.fixture(autouse=False)\ndef b(): ...\n\n@pytest.fixture\ndef c(): ...\n\n@pytest.fixture(scope='x')\ndef d(): ...\n";
+        assert_eq!(hits(&rules, src), [("KST900".into(), 3)]);
+    }
+
+    #[test]
+    fn arg_position_and_value_use_verbatim_source() {
+        let rules = m("{ callee = \"open\", arg = { position = 1, value = \"w\" } }");
+        let src = "open(p, 'w')\nopen(p, 'r')\nopen('w')\nopen(p, mode='w')\nopen(p, *xs)\n";
+        assert_eq!(hits(&rules, src), [("KST900".into(), 1)]);
+        let quoted = m("{ callee = \"open\", arg = { value = \"^'w'$\" } }");
+        assert_eq!(hits(&quoted, "open(p, 'w')\nopen(p, 'ww')\n").len(), 1);
+        let star = m("{ kind = \"call\", arg = { value = \"^\\\\*xs$\" } }");
+        assert_eq!(hits(&star, "f(*xs)\nf(xs)\n"), [("KST900".into(), 1)]);
+    }
+
+    #[test]
+    fn not_arg_finds_calls_missing_an_argument() {
+        let rules = m("{ callee = \"tenacity.retry\", not = { arg = { name = \"^stop$\" } } }");
+        let src = "import tenacity\n\n@tenacity.retry(wait=1)\ndef a(): ...\n\n@tenacity.retry(stop=3)\ndef b(): ...\n\n@tenacity.retry(**kw)\ndef c(): ...\n";
+        assert_eq!(
+            hits(&rules, src),
+            [("KST900".into(), 3), ("KST900".into(), 9)]
+        );
+    }
+
+    #[test]
+    fn param_matches_every_parameter_form() {
+        let rules = m("{ param = { name = \"^p$\" } }");
+        for src in [
+            "def f(p, /): ...\n",
+            "def f(a, p): ...\n",
+            "def f(*, p): ...\n",
+            "def f(*p): ...\n",
+            "def f(**p): ...\n",
+            "g = lambda p: 1\n",
+        ] {
+            assert_eq!(hits(&rules, src).len(), 1, "{src}");
+        }
+        for src in ["def f(a, q=p): ...\n", "def f(): ...\n", "g = lambda: 1\n"] {
+            assert!(hits(&rules, src).is_empty(), "{src}");
+        }
+    }
+
+    #[test]
+    fn condition_matches_while_and_if_tests() {
+        let rules = m("{ kind = \"while\", condition = \"^True$\", not = { has = { kind = [\"break\", \"return\", \"raise\"], stop_by = { kind = [\"for\", \"while\", \"function\", \"lambda\", \"class\"] } } } }");
+        let src = "while True:\n    pass\n\nwhile True:\n    break\n\nwhile x:\n    pass\n\nwhile True:\n    for i in y:\n        break\n";
+        assert_eq!(
+            hits(&rules, src),
+            [("KST900".into(), 1), ("KST900".into(), 10)]
+        );
+        let ifs = m("{ kind = \"if\", condition = \"x\\\\s*>\" }");
+        assert_eq!(
+            hits(&ifs, "if x > 1:\n    pass\nif y:\n    pass\n").len(),
+            1
+        );
+    }
+
+    #[test]
+    fn children_counts_direct_children_only() {
+        let rules = m("{ kind = \"class\", children = { match = { kind = \"function\", name = \"^test_\" }, count = 1 } }");
+        let one = "class A:\n    def test_a(self):\n        def test_inner(): ...\n";
+        let two = "class B:\n    def test_a(self): ...\n    def test_b(self): ...\n";
+        assert_eq!(hits(&rules, one), [("KST900".into(), 1)]);
+        assert!(hits(&rules, two).is_empty());
+        let none =
+            m("{ kind = \"class\", children = { match = { kind = \"function\" }, count = 0 } }");
+        assert_eq!(
+            hits(
+                &none,
+                "class A:\n    x = 1\nclass B:\n    def f(self): ...\n"
+            )
+            .len(),
+            1
+        );
+        let range = m("{ kind = \"class\", children = { match = { kind = \"function\" }, min = 2, max = 3 } }");
+        let src = "class A:\n    def a(self): ...\n\nclass B:\n    def a(self): ...\n    def b(self): ...\n";
+        assert_eq!(hits(&range, src), [("KST900".into(), 4)]);
+        let default = m("{ kind = \"class\", children = { match = { kind = \"function\" } } }");
+        assert_eq!(
+            hits(
+                &default,
+                "class A:\n    x = 1\nclass B:\n    def f(self): ...\n"
+            )
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn children_counts_the_first_child_and_not_grandchildren() {
+        // The first child must count: a `while` test, a call's function.
+        let call = m("{ kind = \"while\", children = { match = { kind = \"call\" } } }");
+        assert_eq!(
+            hits(&call, "while ready():\n    pass\n"),
+            [("KST900".into(), 1)]
+        );
+        // Only `a(...)` is a direct child of the `if`, not the nested `b()`.
+        let one = m("{ kind = \"if\", children = { match = { kind = \"call\" }, count = 1 } }");
+        assert_eq!(hits(&one, "if a(b()):\n    pass\n"), [("KST900".into(), 1)]);
+        // A decorator's call is a child of the class; the call inside it is not.
+        let deco = m("{ kind = \"class\", children = { match = { kind = \"call\" }, count = 1 } }");
+        assert_eq!(
+            hits(&deco, "@d(e())\nclass A:\n    pass\n"),
+            [("KST900".into(), 2)]
+        );
+        // `inside` within `children.match` sees the parent as an ancestor.
+        let inside = m("{ kind = \"class\", children = { match = { kind = \"function\", inside = { kind = \"class\" } } } }");
+        assert_eq!(
+            hits(&inside, "class A:\n    def f(self): ...\n"),
+            [("KST900".into(), 1)]
+        );
+    }
+
+    #[test]
+    fn new_matcher_keys_reject_bad_configs() {
+        for (why, matcher) in [
+            ("empty arg", "{ kind = \"call\", arg = {} }"),
+            (
+                "name and position",
+                "{ kind = \"call\", arg = { name = \"a\", position = 0 } }",
+            ),
+            (
+                "arg with decorated_with",
+                "{ arg = { name = \"a\" }, decorated_with = \"x\" }",
+            ),
+            ("bad arg.name", "{ arg = { name = \"(\" } }"),
+            ("bad arg.value", "{ arg = { value = \"(\" } }"),
+            ("bad param.name", "{ param = { name = \"(\" } }"),
+            ("bad condition", "{ condition = \"(\" }"),
+            (
+                "count with min",
+                "{ children = { match = { kind = \"class\" }, count = 1, min = 1 } }",
+            ),
+            (
+                "min above max",
+                "{ children = { match = { kind = \"class\" }, min = 3, max = 1 } }",
+            ),
+            (
+                "stop_by in children",
+                "{ children = { match = { kind = \"class\", stop_by = { kind = \"class\" } } } }",
+            ),
+            ("children without match", "{ children = { count = 1 } }"),
+        ] {
+            assert!(loaded(&m(matcher)).is_empty(), "{why}");
+        }
+    }
+
     #[test]
     fn compound_statements_are_reported_on_their_header_line() {
         let toml = "[[rules]]\nid = \"KST016\"\nmessage = \"m\"\nmatch = { kind = \"try\" }\n";
@@ -1784,6 +1981,8 @@ invalid = ["x = 1\n", "def (:\n", "assert 1\n"]
             ("class", "class C:\n    pass\n"),
             ("try", "try:\n    pass\nexcept E:\n    pass\n"),
             ("if", "if x:\n    pass\n"),
+            ("break", "while x:\n    break\n"),
+            ("continue", "while x:\n    continue\n"),
         ] {
             assert_eq!(
                 ids(&kind_rule(kind), src),

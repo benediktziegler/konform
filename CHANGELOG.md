@@ -1,3 +1,38 @@
+## Unreleased
+
+### Feat
+
+- one rules file for patterns and structural rules, with rules-file override and konform migrate
+- **kpt**: load user-defined patterns from [[patterns]] in konform_rules.toml
+- steer imports to packages that re-export via __all__ (KIS003 + KIS001 fix target) (#132)
+- **output**: make the output configurable per format
+- **lsp**: watch config files from the server when the editor can't
+- **config**: warn about unknown and renamed rule selectors
+- **output**: honor FORCE_COLOR, CLICOLOR_FORCE and CLICOLOR
+
+### Fix
+
+- **check**: honour lint.level from the config as the exit threshold
+- **cli**: exit quietly when the output pipe closes
+- **kis001**: don't leave a blank line where a removed import stood
+- **engine**: strip a UTF-8 BOM before linting and restore it after fixing
+
+### Refactor
+
+- **output**: compute the exit code apart from rendering
+
+### Perf
+
+- **engine**: list enabled codes without rendering rule docs
+- **lsp**: coalesce queued didChange notifications before linting
+- **cli**: walk files and look up the cache in parallel
+- **rules**: compute shared per-file data once
+- **kpt**: make pattern matching linear in file size
+- compile per-file-ignores once and run git only when needed
+- **output**: buffer text output on stderr (#118)
+- **output**: keep violations typed from engine to renderer (#117)
+- **probe**: start Python at most once per run (#116)
+
 ## v0.6.0 (2026-10-21)
 
 ### Feat

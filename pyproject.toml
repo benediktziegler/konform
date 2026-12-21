@@ -47,7 +47,8 @@ changelog_file           = "CHANGELOG.md"
 # `cz changelog` only (re)writes the "Unreleased" section on top; `cz bump`
 # turns it into the new version's section.
 changelog_incremental    = true
-allowed_prefixes         = ["Merge", "Revert", "fixup!", "squash!"]
+# Dependabot commits use `deps(...)` (see .github/dependabot.yml).
+allowed_prefixes         = ["Merge", "Revert", "fixup!", "squash!", "deps"]
 version_files = [
     "Cargo.toml:^version",
     "extensions/zed-extension/Cargo.toml:^version",

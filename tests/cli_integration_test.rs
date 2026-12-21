@@ -1090,6 +1090,61 @@ fn rule_test_runs_embedded_snippets() {
 }
 
 #[test]
+fn rule_test_covers_patterns_and_tags_filter_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("pyproject.toml"), "[tool.konform]\n").unwrap();
+    let run = |rules: &str, args: &[&str]| {
+        std::fs::write(dir.path().join("konform_rules.toml"), rules).unwrap();
+        Command::cargo_bin("konform")
+            .unwrap()
+            .current_dir(dir.path())
+            .args(args)
+            .assert()
+    };
+    let passing = "[[patterns]]\nid = \"KPT001\"\nmessage = \"no print\"\npattern = 'print\\('\ntags = [\"fixtures\"]\n\n[patterns.test]\nvalid = [\"log(1)\\n\"]\ninvalid = [\"print(1)\\n\"]\n";
+    run(passing, &["rule", "--test"])
+        .success()
+        .stdout(contains("KPT001").and(contains("2 passed")));
+
+    let failing = passing.replace("log(1)", "print(2)");
+    run(&failing, &["rule", "--test"])
+        .code(1)
+        .stdout(contains("KPT001").and(contains("valid[0]: expected no violation")));
+
+    let mixed = format!("{passing}\n[[patterns]]\nid = \"KPT002\"\nmessage = \"m\"\npattern = 'x'\ntags = [\"other\"]\n");
+    run(&mixed, &["rule", "--list", "--tags", "fixtures"])
+        .success()
+        .stdout(
+            contains("KPT001")
+                .and(contains("KPT002").not())
+                .and(contains("KIS001").not()),
+        );
+    run(&mixed, &["rule", "--test", "--tags", "other"])
+        .success()
+        .stdout(contains("KPT002").and(contains("KPT001").not()));
+    // A tag nobody carries is an error, not a vacuous pass.
+    run(&mixed, &["rule", "--test", "--tags", "tpyo"])
+        .code(2)
+        .stderr(contains("no user-defined rule carries"));
+    // --tags does not hide rules from --explain.
+    run(&mixed, &["rule", "--explain", "KPT001", "--tags", "other"])
+        .success()
+        .stdout(contains("no print"));
+    run(&mixed, &["rule", "--explain", "KIS001", "--tags", "other"]).success();
+
+    // A mistake in a pattern's `test` / `docs` table keeps the pattern
+    // working, is reported, and fails --test.
+    let typo = passing.replace("[patterns.test]", "[patterns.test]\nfixed = []");
+    run(&typo, &["rule", "--test"])
+        .code(1)
+        .stdout(contains("invalid `test` table"));
+    std::fs::write(dir.path().join("a.py"), "print(1)\n").unwrap();
+    run(&typo, &["check", "--no-cache", "a.py"]).stderr(
+        contains("warning[KPT001]").and(contains("pattern 'KPT001': invalid `test` table")),
+    );
+}
+
+#[test]
 fn rule_schema_prints_json_schema() {
     let out = Command::cargo_bin("konform")
         .unwrap()

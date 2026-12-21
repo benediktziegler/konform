@@ -23,6 +23,119 @@ pub fn rules_schema() -> Value {
         { "type": "string" },
         { "type": "array", "items": { "type": "string" }, "minItems": 1 },
     ]);
+    let tags = json!({
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "Free-form labels, filterable with `konform rule --tags`. Never affect matching."
+    });
+    let docs = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Documentation shown by `konform rule --explain`. Never affects matching.",
+        "properties": {
+            "rationale": { "type": "string", "description": "Why the rule exists." },
+            "see": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Links or references."
+            }
+        }
+    });
+    let pattern_test = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Self-tests run by `konform rule --test`.",
+        "properties": {
+            "valid": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Snippets the pattern must not flag."
+            },
+            "invalid": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Snippets the pattern must flag."
+            }
+        }
+    });
+    let rule_fix = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Autofix for each match: `replace` or `delete` (not both).",
+        "properties": {
+            "replace": { "type": "string", "description": replace_doc },
+            "delete": {
+                "type": "boolean",
+                "description": "Delete the matched statement (or expression statement)."
+            },
+            "safe": {
+                "type": "boolean",
+                "description": "Apply with plain `--fix`; otherwise only with `--unsafe-fixes`."
+            }
+        }
+    });
+    let rule_test = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Self-tests run by `konform rule --test`.",
+        "properties": {
+            "valid": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Snippets the rule must not flag."
+            },
+            "invalid": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Snippets the rule must flag."
+            },
+            "fixed": {
+                "type": "array",
+                "description": "Snippets and what the rule's fix must turn them into.",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["input", "output"],
+                    "properties": {
+                        "input": { "type": "string" },
+                        "output": { "type": "string" }
+                    }
+                }
+            }
+        }
+    });
+    let pattern_def = json!({
+        "type": "object",
+        "required": ["id", "message", "pattern"],
+        "properties": {
+            "id": { "type": "string", "description": "Code shown in output and used for `# noqa`." },
+            "message": { "type": "string" },
+            "pattern": {
+                "oneOf": names,
+                "description": "Regex, or a list of regexes (any match fires)."
+            },
+            "files": { "type": "array", "items": { "type": "string" } },
+            "level": { "enum": ["error", "warning"] },
+            "help": { "type": "string" },
+            "multiline": { "type": "boolean" },
+            "replacement": { "type": "string" },
+            "tags": tags,
+            "docs": docs,
+            "test": pattern_test,
+            "sub_rules": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["pattern", "message"],
+                    "properties": {
+                        "pattern": { "oneOf": names },
+                        "message": { "type": "string" },
+                        "help": { "type": "string" }
+                    }
+                }
+            }
+        }
+    });
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "konform rules file (KST structural rules, KPT patterns)",
@@ -37,35 +150,7 @@ pub fn rules_schema() -> Value {
             }
         },
         "$defs": {
-            "pattern": {
-                "type": "object",
-                "required": ["id", "message", "pattern"],
-                "properties": {
-                    "id": { "type": "string", "description": "Code shown in output and used for `# noqa`." },
-                    "message": { "type": "string" },
-                    "pattern": {
-                        "oneOf": names,
-                        "description": "Regex, or a list of regexes (any match fires)."
-                    },
-                    "files": { "type": "array", "items": { "type": "string" } },
-                    "level": { "enum": ["error", "warning"] },
-                    "help": { "type": "string" },
-                    "multiline": { "type": "boolean" },
-                    "replacement": { "type": "string" },
-                    "sub_rules": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "required": ["pattern", "message"],
-                            "properties": {
-                                "pattern": { "oneOf": names },
-                                "message": { "type": "string" },
-                                "help": { "type": "string" }
-                            }
-                        }
-                    }
-                }
-            },
+            "pattern": pattern_def,
             "rule": {
                 "type": "object",
                 "additionalProperties": false,
@@ -79,58 +164,16 @@ pub fn rules_schema() -> Value {
                     "message": { "type": "string" },
                     "help": { "type": "string" },
                     "level": { "enum": ["error", "warning"] },
+                    "tags": tags,
+                    "docs": docs,
                     "files": {
                         "type": "array",
                         "items": { "type": "string" },
                         "description": "Glob patterns; the rule only runs on matching files."
                     },
                     "match": { "$ref": "#/$defs/matcher" },
-                    "fix": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "description": "Autofix for each match: `replace` or `delete` (not both).",
-                        "properties": {
-                            "replace": { "type": "string", "description": replace_doc },
-                            "delete": {
-                                "type": "boolean",
-                                "description": "Delete the matched statement (or expression statement)."
-                            },
-                            "safe": {
-                                "type": "boolean",
-                                "description": "Apply with plain `--fix`; otherwise only with `--unsafe-fixes`."
-                            }
-                        }
-                    },
-                    "test": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "description": "Self-tests run by `konform rule --test`.",
-                        "properties": {
-                            "valid": {
-                                "type": "array",
-                                "items": { "type": "string" },
-                                "description": "Snippets the rule must not flag."
-                            },
-                            "invalid": {
-                                "type": "array",
-                                "items": { "type": "string" },
-                                "description": "Snippets the rule must flag."
-                            },
-                            "fixed": {
-                                "type": "array",
-                                "description": "Snippets and what the rule's fix must turn them into.",
-                                "items": {
-                                    "type": "object",
-                                    "additionalProperties": false,
-                                    "required": ["input", "output"],
-                                    "properties": {
-                                        "input": { "type": "string" },
-                                        "output": { "type": "string" }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    "fix": rule_fix,
+                    "test": rule_test
                 }
             },
             "matcher": {
@@ -290,8 +333,12 @@ message = "m"
 help = "h"
 level = "error"
 files = ["a"]
+tags = ["t"]
 match = { kind = "assert" }
 fix = { delete = true, safe = true }
+[rules.docs]
+rationale = "r"
+see = ["https://example.com"]
 [rules.test]
 valid = []
 invalid = []

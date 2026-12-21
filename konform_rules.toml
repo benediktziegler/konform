@@ -38,6 +38,11 @@ id      = "KPT002"
 message = "Remove breakpoint(): debugging artefact must not be committed."
 pattern = '^\s*breakpoint\s*\(\s*\)'
 level   = "error"
+tags    = ["debugging"]
+
+[patterns.test]
+valid   = ["logger.info(1)\n"]
+invalid = ["breakpoint()\n"]
 
 [[patterns]]
 id      = "KPT003"

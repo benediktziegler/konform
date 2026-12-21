@@ -31,7 +31,8 @@
 
 use super::docs::{DocSection, Example, RuleDocs, RuleOption};
 use super::scope::{build_line_starts, offset_to_line_col};
-use super::{has_noqa, FileContext, FixTarget, Rule, RuleDoc};
+use super::user_rule::{run_detection_cases, DetectionTests, UserRuleDocs};
+use super::{has_noqa, FileContext, FixTarget, Rule, RuleDoc, SelfTestReport};
 use crate::types::{Level, Violation};
 use anyhow::Result;
 use globset::{Glob, GlobSet, GlobSetBuilder};
@@ -115,6 +116,16 @@ struct RawPattern {
     /// pattern is non-fixable.
     #[serde(default)]
     replacement: Option<String>,
+    /// Free-form labels for `rule --tags`; never affect matching.
+    #[serde(default)]
+    tags: Vec<String>,
+    /// Rationale and references; never affect matching. Kept raw so that a
+    /// mistake in it is reported instead of dropping the whole pattern.
+    #[serde(default)]
+    docs: Option<toml::Value>,
+    /// Embedded self-tests, run by `konform rule --test`. Kept raw, as `docs`.
+    #[serde(default)]
+    test: Option<toml::Value>,
 }
 
 /// Top-level structure for stand-alone pattern files.
@@ -180,9 +191,107 @@ struct CompiledPattern {
     /// When `Some`, violations are fixable and `fix()` applies this
     /// replacement string (with `$1`, `$2`, … capture syntax).
     replacement: Option<String>,
+    tags: Vec<String>,
+    docs: UserRuleDocs,
+    tests: DetectionTests,
+    /// Errors in the `docs` / `test` tables; `rule --test` fails on them.
+    table_errors: Vec<String>,
 }
 
 impl CompiledPattern {
+    /// Appends the violations of this pattern in `ctx` to `out`. The caller
+    /// has already checked that the pattern is enabled and applies to the file.
+    fn violations(
+        &self,
+        ctx: &FileContext,
+        lines: &[&str],
+        noqa: &[&str],
+        line_starts: &OnceLock<Vec<u32>>,
+        out: &mut Vec<Violation>,
+    ) {
+        let pattern = self;
+        if pattern.multiline {
+            // Full-source matching: each regex is applied to the whole
+            // source text; one violation is reported per match.
+            for re in &pattern.regexes {
+                for m in re.find_iter(&ctx.source) {
+                    // Line/column of both ends, by binary search over the
+                    // line starts (counting newlines in the prefix of
+                    // every match was quadratic in the file size).
+                    let starts = line_starts.get_or_init(|| build_line_starts(&ctx.source));
+                    let (line_num, col) = offset_to_line_col(starts, m.start() as u32);
+                    let (end_line, end_col) = offset_to_line_col(starts, m.end() as u32);
+                    let line_0 = line_num - 1;
+
+                    // noqa is checked against the first line of the match.
+                    let first_line = noqa.get(line_0).copied().unwrap_or("");
+                    if ctx.ignore_noqa || !has_noqa(first_line, &pattern.id, &ctx.noqa_aliases) {
+                        let matched_str = m.as_str();
+                        let (message, help) = pattern
+                            .sub_rules
+                            .iter()
+                            .find(|sr| sr.matches(matched_str))
+                            .map(|sr| (sr.message.as_str(), sr.help.as_deref()))
+                            .unwrap_or((pattern.message.as_str(), pattern.help.as_deref()));
+
+                        out.push(Violation {
+                            rule: pattern.id.clone(),
+                            line: line_num,
+                            col,
+                            end_line,
+                            end_col,
+                            message: format!("{}: {}", pattern.id, message),
+                            help: help.map(str::to_owned),
+                            level: pattern.level,
+                            fixable: pattern.replacement.is_some(),
+                        });
+                    }
+                }
+            }
+        } else {
+            if pattern
+                .prefilter
+                .as_ref()
+                .is_some_and(|set| !set.is_match(&ctx.source))
+            {
+                return;
+            }
+            for (i, line) in lines.iter().enumerate() {
+                // Try all regexes and report the match with the widest span.
+                if let Some(m) = pattern
+                    .regexes
+                    .iter()
+                    .filter_map(|re| re.find(line))
+                    .max_by_key(|m| m.end() - m.start())
+                {
+                    let noqa_text = noqa.get(i).copied().unwrap_or("");
+                    if ctx.ignore_noqa || !has_noqa(noqa_text, &pattern.id, &ctx.noqa_aliases) {
+                        // Apply sub-rules in declaration order; first match wins
+                        // and overrides the parent message and help for this line.
+                        let (message, help) = pattern
+                            .sub_rules
+                            .iter()
+                            .find(|sr| sr.matches(line))
+                            .map(|sr| (sr.message.as_str(), sr.help.as_deref()))
+                            .unwrap_or((pattern.message.as_str(), pattern.help.as_deref()));
+
+                        out.push(Violation {
+                            rule: pattern.id.clone(),
+                            line: i + 1,
+                            col: m.start(),
+                            end_line: i + 1,
+                            end_col: m.end(),
+                            message: format!("{}: {}", pattern.id, message),
+                            help: help.map(str::to_owned),
+                            level: pattern.level,
+                            fixable: pattern.replacement.is_some(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     /// Markdown summary printed by `konform rule --explain <ID>`.
     fn explain(&self) -> String {
         let mut out = format!("# {}: {}\n\n", self.id, self.message);
@@ -206,6 +315,7 @@ impl CompiledPattern {
         if let Some(h) = &self.help {
             out.push_str(&format!("- **Help:** {h}\n"));
         }
+        out.push_str(&self.docs.explain_lines(&self.tags));
         out
     }
 
@@ -363,87 +473,7 @@ impl Rule for KptRule {
                 continue;
             }
 
-            if pattern.multiline {
-                // Full-source matching: each regex is applied to the whole
-                // source text; one violation is reported per match.
-                for re in &pattern.regexes {
-                    for m in re.find_iter(&ctx.source) {
-                        // Line/column of both ends, by binary search over the
-                        // line starts (counting newlines in the prefix of
-                        // every match was quadratic in the file size).
-                        let starts = line_starts.get_or_init(|| build_line_starts(&ctx.source));
-                        let (line_num, col) = offset_to_line_col(starts, m.start() as u32);
-                        let (end_line, end_col) = offset_to_line_col(starts, m.end() as u32);
-                        let line_0 = line_num - 1;
-
-                        // noqa is checked against the first line of the match.
-                        let first_line = noqa.get(line_0).copied().unwrap_or("");
-                        if ctx.ignore_noqa || !has_noqa(first_line, &pattern.id, &ctx.noqa_aliases)
-                        {
-                            let matched_str = m.as_str();
-                            let (message, help) = pattern
-                                .sub_rules
-                                .iter()
-                                .find(|sr| sr.matches(matched_str))
-                                .map(|sr| (sr.message.as_str(), sr.help.as_deref()))
-                                .unwrap_or((pattern.message.as_str(), pattern.help.as_deref()));
-
-                            violations.push(Violation {
-                                rule: pattern.id.clone(),
-                                line: line_num,
-                                col,
-                                end_line,
-                                end_col,
-                                message: format!("{}: {}", pattern.id, message),
-                                help: help.map(str::to_owned),
-                                level: pattern.level,
-                                fixable: pattern.replacement.is_some(),
-                            });
-                        }
-                    }
-                }
-            } else {
-                if pattern
-                    .prefilter
-                    .as_ref()
-                    .is_some_and(|set| !set.is_match(&ctx.source))
-                {
-                    continue;
-                }
-                for (i, line) in lines.iter().enumerate() {
-                    // Try all regexes and report the match with the widest span.
-                    if let Some(m) = pattern
-                        .regexes
-                        .iter()
-                        .filter_map(|re| re.find(line))
-                        .max_by_key(|m| m.end() - m.start())
-                    {
-                        let noqa_text = noqa.get(i).copied().unwrap_or("");
-                        if ctx.ignore_noqa || !has_noqa(noqa_text, &pattern.id, &ctx.noqa_aliases) {
-                            // Apply sub-rules in declaration order; first match wins
-                            // and overrides the parent message and help for this line.
-                            let (message, help) = pattern
-                                .sub_rules
-                                .iter()
-                                .find(|sr| sr.matches(line))
-                                .map(|sr| (sr.message.as_str(), sr.help.as_deref()))
-                                .unwrap_or((pattern.message.as_str(), pattern.help.as_deref()));
-
-                            violations.push(Violation {
-                                rule: pattern.id.clone(),
-                                line: i + 1,
-                                col: m.start(),
-                                end_line: i + 1,
-                                end_col: m.end(),
-                                message: format!("{}: {}", pattern.id, message),
-                                help: help.map(str::to_owned),
-                                level: pattern.level,
-                                fixable: pattern.replacement.is_some(),
-                            });
-                        }
-                    }
-                }
-            }
+            pattern.violations(ctx, &lines, &noqa, &line_starts, &mut violations);
         }
 
         violations
@@ -510,6 +540,29 @@ impl Rule for KptRule {
         }
     }
 
+    fn self_tests(&self, cfg: &toml::Value) -> Vec<SelfTestReport> {
+        self.patterns(cfg)
+            .iter()
+            .map(|p| {
+                let mut report = SelfTestReport {
+                    code: p.id.clone(),
+                    passed: 0,
+                    failures: p.table_errors.clone(),
+                };
+                run_detection_cases(&mut report, &p.tests.valid, &p.tests.invalid, |src| {
+                    // `files` is deliberately ignored: a snippet has no path.
+                    let ctx = FileContext::from_source(PathBuf::from("snippet.py"), src.to_owned());
+                    let lines: Vec<&str> = ctx.source.lines().collect();
+                    let noqa = ctx.noqa_lines();
+                    let mut out = Vec::new();
+                    p.violations(&ctx, &lines, &noqa, &OnceLock::new(), &mut out);
+                    Ok(out.len())
+                });
+                report
+            })
+            .collect()
+    }
+
     fn fingerprint(&self, cfg: &toml::Value) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = seahash::SeaHasher::new();
@@ -532,6 +585,8 @@ impl Rule for KptRule {
         patterns
             .iter()
             .map(|p| RuleDoc {
+                tags: p.tags.clone(),
+                user_docs: p.docs.clone(),
                 code: p.id.clone(),
                 category: self.category().to_owned(),
                 config_name: self.config_name().to_owned(),
@@ -617,7 +672,10 @@ impl Rule for KptRule {
                         | `help` | no | Guidance text shown with the violation |\n\
                         | `multiline` | no | Match against the whole file instead of line by line |\n\
                         | `replacement` | no | Replacement string (`$1`, `$2`, ... captures); makes the pattern fixable |\n\
-                        | `sub_rules` | no | Refinements overriding `message`/`help`; the first match wins |",
+                        | `sub_rules` | no | Refinements overriding `message`/`help`; the first match wins |\n\
+                        | `tags` | no | Free-form labels for `konform rule --list --tags a,b`; never affect matching |\n\
+                        | `docs` | no | `rationale` (text) and `see` (list of links) shown by `rule --explain`; never affect matching |\n\
+                        | `test` | no | `valid` / `invalid` snippets run by `konform rule --test` |",
                 },
                 DocSection {
                     title: "Sub-rules",
@@ -638,6 +696,33 @@ impl Rule for KptRule {
                         ```\n\n\
                         With `[[rules.sub_rules]]` tables, each sub-rule belongs to the most \
                         recently declared `[[rules]]` entry.",
+                },
+                DocSection {
+                    title: "Testing patterns",
+                    body: "Add `valid` / `invalid` snippets to a pattern and run `konform rule --test`. \
+                        Each `valid` snippet must produce no violation of that pattern, each \
+                        `invalid` one at least one (the pattern's `files` glob is ignored for \
+                        snippets, and there is no `fixed` case for patterns). Exit code 1 if a \
+                        snippet fails. `tags` and `docs` are documentation only: they do not \
+                        affect matching or the cache.\n\n\
+                        ```toml\n\
+                        [[patterns]]\n\
+                        id      = \"KPT001\"\n\
+                        message = \"Use the project logger instead of print().\"\n\
+                        pattern = '^\\s*print\\s*\\('\n\
+                        tags    = [\"logging\"]\n\
+                        \n\
+                        [patterns.docs]\n\
+                        rationale = \"print() output is lost in production.\"\n\
+                        see       = [\"https://example.com/logging-guide\"]\n\
+                        \n\
+                        [patterns.test]\n\
+                        valid   = [\"logger.info('x')\\n\"]\n\
+                        invalid = [\"print('x')\\n\"]\n\
+                        ```\n\n\
+                        `konform rule --test --tags logging` runs only the tagged rules.\n\n\
+                        Older konform versions silently ignore `tags`, `docs` and `test` in \
+                        `[[patterns]]`.",
                 },
                 DocSection {
                     title: "Fix behavior",
@@ -836,6 +921,25 @@ fn load_from_file(path: &Path, default_level: Level) -> Option<Vec<CompiledPatte
     ))
 }
 
+/// Deserialize a pattern's `docs` / `test` table, recording (and printing)
+/// an error instead of failing the whole pattern.
+fn user_table<T: Default + serde::de::DeserializeOwned>(
+    id: &str,
+    name: &str,
+    raw: Option<toml::Value>,
+    errors: &mut Vec<String>,
+) -> T {
+    let Some(raw) = raw else {
+        return T::default();
+    };
+    raw.try_into().unwrap_or_else(|e| {
+        let msg = format!("invalid `{name}` table: {e}");
+        eprintln!("konform: pattern '{id}': {msg}");
+        errors.push(msg);
+        T::default()
+    })
+}
+
 fn compile_patterns(
     raws: Vec<RawPattern>,
     default_level: Level,
@@ -854,7 +958,16 @@ fn compile_patterns(
                 sub_rules: raw_sub_rules,
                 multiline: raw_multiline,
                 replacement,
+                tags,
+                docs,
+                test,
             } = r;
+
+            // A bad `docs` / `test` table only loses that table: the pattern
+            // still runs, the error is printed, and `rule --test` fails.
+            let mut table_errors = Vec::new();
+            let docs: UserRuleDocs = user_table(&id, "docs", docs, &mut table_errors);
+            let test: DetectionTests = user_table(&id, "test", test, &mut table_errors);
 
             let is_multiline = raw_multiline.unwrap_or(false);
 
@@ -964,6 +1077,10 @@ fn compile_patterns(
                 sub_rules,
                 multiline: is_multiline,
                 replacement,
+                tags,
+                docs,
+                tests: test,
+                table_errors,
             })
         })
         .collect()
@@ -1673,6 +1790,93 @@ pattern = 'print\('
         assert_eq!(rule.codes(&toml::Value::Table(cfg_map)), ["KPT010"]);
     }
 
+    const TESTED_PATTERN: &str = r#"
+[[rules]]
+id = "KPT001"
+message = "no print"
+pattern = 'print\('
+files = ["never/matches/**"]
+tags = ["style"]
+
+[rules.docs]
+rationale = "Use logging."
+see = ["https://example.com"]
+
+[rules.test]
+valid = ["logger.info(1)\n"]
+invalid = ["print(1)\n"]
+"#;
+
+    #[test]
+    fn pattern_self_tests_pass_and_ignore_the_files_glob() {
+        let reports = rule().self_tests(&cfg_with_rules(TESTED_PATTERN));
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].code, "KPT001");
+        assert_eq!(reports[0].passed, 2);
+        assert!(reports[0].failures.is_empty(), "{:?}", reports[0]);
+    }
+
+    #[test]
+    fn pattern_self_tests_report_each_failing_case() {
+        let toml = r#"
+[[rules]]
+id = "KPT001"
+message = "m"
+pattern = 'assert'
+
+[rules.test]
+valid = ["assert 1\n", "x = 1\n"]
+invalid = ["x = 1\n", "assert 1\n"]
+"#;
+        let r = &rule().self_tests(&cfg_with_rules(toml))[0];
+        assert_eq!(r.passed, 2, "{r:?}");
+        assert_eq!(
+            r.failures,
+            [
+                "valid[0]: expected no violation, found 1",
+                "invalid[0]: expected a violation, found none",
+            ]
+        );
+    }
+
+    #[test]
+    fn patterns_without_tests_report_nothing_to_run() {
+        let toml = "[[rules]]\nid = \"KPT001\"\nmessage = \"m\"\npattern = 'x'\n";
+        let r = &rule().self_tests(&cfg_with_rules(toml))[0];
+        assert_eq!((r.passed, r.failures.len()), (0, 0));
+    }
+
+    #[test]
+    fn pattern_tags_docs_and_tests_do_not_change_the_fingerprint() {
+        let bare = "[[rules]]\nid = \"KPT001\"\nmessage = \"no print\"\npattern = 'print\\('\nfiles = [\"never/matches/**\"]\n";
+        assert_eq!(
+            rule().fingerprint(&cfg_with_rules(bare)),
+            rule().fingerprint(&cfg_with_rules(TESTED_PATTERN))
+        );
+    }
+
+    #[test]
+    fn explain_shows_pattern_tags_rationale_and_see() {
+        let doc = rule().catalog(&cfg_with_rules(TESTED_PATTERN)).remove(0);
+        assert_eq!(doc.tags, ["style"]);
+        assert_eq!(doc.user_docs.see, ["https://example.com"]);
+        assert!(
+            doc.explain.contains("- **Tags:** `style`"),
+            "{}",
+            doc.explain
+        );
+        assert!(
+            doc.explain.contains("- **Rationale:** Use logging."),
+            "{}",
+            doc.explain
+        );
+        assert!(
+            doc.explain.contains("- **See:** https://example.com"),
+            "{}",
+            doc.explain
+        );
+    }
+
     #[test]
     fn schema_pattern_properties_match_the_pattern_format() {
         let schema = crate::rules::kst::rules_schema();
@@ -1689,7 +1893,14 @@ level = "error"
 help = "h"
 multiline = false
 replacement = "c"
+tags = ["t"]
 sub_rules = [{ pattern = "a", message = "m", help = "h" }]
+[patterns.docs]
+rationale = "r"
+see = ["s"]
+[patterns.test]
+valid = ["ok"]
+invalid = ["bad"]
 "#;
         let value: toml::Value = toml::from_str(sample).unwrap();
         let entry = value["patterns"][0].as_table().unwrap();
@@ -1706,6 +1917,14 @@ sub_rules = [{ pattern = "a", message = "m", help = "h" }]
         let mut a: Vec<&String> = sub_props.keys().collect();
         a.sort();
         assert_eq!(a, ["help", "message", "pattern"]);
+        let docs_props = props["docs"]["properties"].as_object().unwrap();
+        let mut a: Vec<&String> = docs_props.keys().collect();
+        a.sort();
+        assert_eq!(a, ["rationale", "see"]);
+        let test_props = props["test"]["properties"].as_object().unwrap();
+        let mut a: Vec<&String> = test_props.keys().collect();
+        a.sort();
+        assert_eq!(a, ["invalid", "valid"]);
     }
 
     #[test]

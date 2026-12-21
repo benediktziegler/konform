@@ -33,6 +33,7 @@ pub mod knq003;
 pub mod kpt;
 pub mod kst;
 mod scope;
+pub mod user_rule;
 
 pub(crate) use scope::collect_all_exports;
 
@@ -254,6 +255,10 @@ pub struct RuleDoc {
     pub name: String,
     pub description: String,
     pub explain: String,
+    /// Free-form tags of a user-defined rule, for `rule --tags`.
+    pub tags: Vec<String>,
+    /// The `docs` table of a user-defined rule.
+    pub user_docs: user_rule::UserRuleDocs,
 }
 
 impl RuleDoc {
@@ -266,6 +271,8 @@ impl RuleDoc {
             name: rule.name().to_owned(),
             description: rule.description().to_owned(),
             explain: rule.explain(),
+            tags: Vec::new(),
+            user_docs: user_rule::UserRuleDocs::default(),
         }
     }
 }

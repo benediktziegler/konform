@@ -82,6 +82,9 @@ Sources are never merged: the first available one is used. Once the rules file h
 | `multiline` | no | Match against the whole file instead of line by line |
 | `replacement` | no | Replacement string (`$1`, `$2`, ... captures); makes the pattern fixable |
 | `sub_rules` | no | Refinements overriding `message`/`help`; the first match wins |
+| `tags` | no | Free-form labels for `konform rule --list --tags a,b`; never affect matching |
+| `docs` | no | `rationale` (text) and `see` (list of links) shown by `rule --explain`; never affect matching |
+| `test` | no | `valid` / `invalid` snippets run by `konform rule --test` |
 
 ## Sub-rules
 
@@ -102,6 +105,30 @@ help    = "Use the 'shared_fixture' fixture instead.",
 ```
 
 With `[[rules.sub_rules]]` tables, each sub-rule belongs to the most recently declared `[[rules]]` entry.
+
+## Testing patterns
+
+Add `valid` / `invalid` snippets to a pattern and run `konform rule --test`. Each `valid` snippet must produce no violation of that pattern, each `invalid` one at least one (the pattern's `files` glob is ignored for snippets, and there is no `fixed` case for patterns). Exit code 1 if a snippet fails. `tags` and `docs` are documentation only: they do not affect matching or the cache.
+
+```toml
+[[patterns]]
+id      = "KPT001"
+message = "Use the project logger instead of print()."
+pattern = '^\s*print\s*\('
+tags    = ["logging"]
+
+[patterns.docs]
+rationale = "print() output is lost in production."
+see       = ["https://example.com/logging-guide"]
+
+[patterns.test]
+valid   = ["logger.info('x')\n"]
+invalid = ["print('x')\n"]
+```
+
+`konform rule --test --tags logging` runs only the tagged rules.
+
+Older konform versions silently ignore `tags`, `docs` and `test` in `[[patterns]]`.
 
 ## Fix behavior
 

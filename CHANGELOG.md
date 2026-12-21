@@ -1,25 +1,20 @@
-## Unreleased
+## v0.7.0 (2026-12-21)
 
 ### Feat
 
+- **output**: make the output configurable per format (#140)
 - one rules file for patterns and structural rules, with rules-file override and konform migrate
 - **kpt**: load user-defined patterns from [[patterns]] in konform_rules.toml
 - steer imports to packages that re-export via __all__ (KIS003 + KIS001 fix target) (#132)
-- **output**: make the output configurable per format
 - **lsp**: watch config files from the server when the editor can't
 - **config**: warn about unknown and renamed rule selectors
 - **output**: honor FORCE_COLOR, CLICOLOR_FORCE and CLICOLOR
 
 ### Fix
 
-- **check**: honour lint.level from the config as the exit threshold
 - **cli**: exit quietly when the output pipe closes
 - **kis001**: don't leave a blank line where a removed import stood
 - **engine**: strip a UTF-8 BOM before linting and restore it after fixing
-
-### Refactor
-
-- **output**: compute the exit code apart from rendering
 
 ### Perf
 

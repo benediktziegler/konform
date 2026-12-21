@@ -51,7 +51,9 @@ are created) and prints nothing else. Nothing is written for the other formats.
 Existing content of the file is preserved; only `data.zuul.file_comments` and
 `data.zuul.warnings` are replaced. Violations in files changed in the current git
 change (staged/unstaged changes, or the last commit) become file comments; all others
-become warnings. The `help` text of a violation is appended to its message.
+become warnings. With `--changed-since` or `--diff-file`, that scope replaces git
+change detection: every reported violation is on a changed line and becomes a file
+comment. The `help` text of a violation is appended to its message.
 
 [`[tool.konform.output.zuul]`](settings.md#zuul-toolkonformoutputzuul) changes the
 report: turn off the file comments, count the warnings in one line or leave them out,

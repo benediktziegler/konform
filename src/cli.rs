@@ -148,7 +148,7 @@ pub enum Command {
 #[derive(Args, Debug)]
 pub struct CommonArgs {
     /// Files or directories to process. Use '.' for the current directory.
-    #[arg(required = true)]
+    #[arg(required_unless_present_any = ["changed_since", "diff_file"])]
     pub file_paths: Vec<PathBuf>,
 
     // ── Rule selection ────────────────────────────────────────────────────
@@ -368,6 +368,34 @@ pub struct CheckArgs {
     /// `tmp/zuul/zuul_return.yaml`.
     #[arg(long, help_heading = "Miscellaneous")]
     pub output_path: Option<PathBuf>,
+
+    /// Report only violations on lines changed since REV.
+    ///
+    /// Compares the working tree (committed, staged, unstaged and untracked
+    /// changes) against the merge base of REV and HEAD. Files the change does
+    /// not touch are not linted. FILE_PATHS defaults to `.`. With `--fix`,
+    /// fixes still apply to whole files, but only those in the change.
+    #[arg(
+        long,
+        value_name = "REV",
+        conflicts_with_all = ["diff_file", "watch"],
+        help_heading = "File selection"
+    )]
+    pub changed_since: Option<String>,
+
+    /// Report only violations on lines added or modified by this unified diff.
+    ///
+    /// Reads PATCH, or stdin for `-`. Paths in the diff are resolved against
+    /// the git top-level directory (else the current directory). FILE_PATHS
+    /// defaults to `.`. With `--fix`, fixes still apply to whole files, but
+    /// only those in the diff.
+    #[arg(
+        long,
+        value_name = "PATCH",
+        conflicts_with = "watch",
+        help_heading = "File selection"
+    )]
+    pub diff_file: Option<PathBuf>,
 }
 
 // ---------------------------------------------------------------------------

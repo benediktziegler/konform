@@ -44,7 +44,7 @@ Available on every command.
 Lint Python files for rule violations (default when no subcommand given)
 
 ```text
-konform check [OPTIONS] <FILE_PATHS>...
+konform check [OPTIONS] [FILE_PATHS]...
 ```
 
 ### Arguments
@@ -70,6 +70,8 @@ konform check [OPTIONS] <FILE_PATHS>...
 | `--extend-exclude <EXTEND_EXCLUDE>` | Like `--exclude`, but adds patterns on top of those already configured |
 | `--per-file-ignores <PER_FILE_IGNORES>` | Suppress specific rules for files matching a glob pattern.<br><br>Format: `GLOB:CODE[,CODE,...]`. The glob is matched against the file path relative to the project root. Codes support the same prefix matching as `--ignore`. Overrides the `per-file-ignores` table from the config file.<br><br>Example: `--per-file-ignores "tests/**:KIS001,KPT"` |
 | `--extend-per-file-ignores <EXTEND_PER_FILE_IGNORES>` | Like `--per-file-ignores`, but merges with the configured list instead of replacing it |
+| `--changed-since <REV>` | Report only violations on lines changed since REV.<br><br>Compares the working tree (committed, staged, unstaged and untracked changes) against the merge base of REV and HEAD. Files the change does not touch are not linted. FILE_PATHS defaults to `.`. With `--fix`, fixes still apply to whole files, but only those in the change. |
+| `--diff-file <PATCH>` | Report only violations on lines added or modified by this unified diff.<br><br>Reads PATCH, or stdin for `-`. Paths in the diff are resolved against the git top-level directory (else the current directory). FILE_PATHS defaults to `.`. With `--fix`, fixes still apply to whole files, but only those in the diff. |
 
 ### Options
 

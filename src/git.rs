@@ -1,3 +1,4 @@
+use crate::diff_scope::{parse_unified_diff, ChangedLines};
 use crate::types::ChangedFiles;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
@@ -36,6 +37,78 @@ pub fn get_changed_files() -> ChangedFiles {
     }
 }
 
+/// Run git and return stdout, or a message naming the failed command.
+fn git_output(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .map_err(|e| format!("could not run git: {e}"))?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(format!(
+            "`git {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+/// The top-level directory of the git work tree containing `cwd`.
+pub fn toplevel(cwd: &Path) -> Result<PathBuf, String> {
+    let out = git_output(cwd, &["rev-parse", "--show-toplevel"])?;
+    Ok(PathBuf::from(String::from_utf8_lossy(&out).trim_end()))
+}
+
+/// Lines changed in the working tree relative to the merge base of `rev` and
+/// `HEAD`: committed, staged and unstaged edits, plus untracked files (wholly
+/// changed). Any git failure is an error, never an empty set.
+pub fn changed_lines_since(rev: &str, cwd: &Path) -> Result<ChangedLines, String> {
+    let root = toplevel(cwd)?;
+    let base = git_output(&root, &["merge-base", "--end-of-options", rev, "HEAD"])?;
+    let base = String::from_utf8_lossy(&base).trim().to_owned();
+    let diff = git_output(
+        &root,
+        &[
+            "diff",
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            "-M",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            &base,
+            "--",
+        ],
+    )?;
+    let mut parsed = parse_unified_diff(&String::from_utf8_lossy(&diff));
+    let untracked = git_output(
+        &root,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--full-name",
+            "-z",
+        ],
+    )?;
+    for name in String::from_utf8_lossy(&untracked)
+        .split('\0')
+        .filter(|n| !n.is_empty())
+    {
+        parsed.insert(name.to_owned(), vec![(1, usize::MAX)]);
+    }
+    Ok(ChangedLines::from_parsed(&root, parsed))
+}
+
+/// Parse a unified diff, resolving its paths against the git top-level
+/// directory (or `cwd` outside a repository).
+pub fn changed_lines_from_diff(text: &str, cwd: &Path) -> ChangedLines {
+    let root = toplevel(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    ChangedLines::from_parsed(&root, parse_unified_diff(text))
+}
+
 /// Resolve `.` and `..` components of an absolute path.
 ///
 /// `std::path::absolute` keeps `..`, so `/proj/../other` would otherwise have
@@ -43,7 +116,7 @@ pub fn get_changed_files() -> ChangedFiles {
 /// against the link target (as the OS would), everything else is purely
 /// lexical, so paths without `..` are returned unchanged (no `/var` ->
 /// `/private/var` rewriting, no `\\?\` verbatim prefixes).
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {
         match comp {
@@ -69,7 +142,7 @@ fn verbatim_stripped(s: &str) -> Option<&str> {
 }
 
 /// Drop the Windows `\\?\` verbatim prefix that `canonicalize` adds.
-fn strip_verbatim(path: PathBuf) -> PathBuf {
+pub(crate) fn strip_verbatim(path: PathBuf) -> PathBuf {
     match path.to_str().and_then(verbatim_stripped) {
         Some(rest) if cfg!(windows) => PathBuf::from(rest),
         _ => path,

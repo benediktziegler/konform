@@ -8,6 +8,7 @@ pub mod cache;
 pub mod cli;
 pub mod cli_docs;
 pub mod config;
+pub mod diff_scope;
 pub mod engine;
 pub mod git;
 pub mod lsp;

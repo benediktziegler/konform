@@ -1663,3 +1663,279 @@ fn unwritable_zuul_output_exits_2() {
         .code(2)
         .stderr(contains("failed to write Zuul output"));
 }
+
+// ---------------------------------------------------------------------------
+// --changed-since / --diff-file
+// ---------------------------------------------------------------------------
+
+fn git_in(dir: &std::path::Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .output()
+        .ok()?;
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// A repo with `a.py` (violation on line 1) and `b.py` (violation on line 1),
+/// committed on `main`. `None` when git is not installed.
+fn git_repo() -> Option<tempfile::TempDir> {
+    let dir = tempfile::tempdir().unwrap();
+    git_in(dir.path(), &["init", "-q"])?;
+    std::fs::write(dir.path().join("a.py"), "from os.path import join\nx = 1\n").unwrap();
+    std::fs::write(dir.path().join("b.py"), "from os.path import join\n").unwrap();
+    git_in(dir.path(), &["add", "."])?;
+    git_in(dir.path(), &["commit", "-q", "-m", "init"])?;
+    Some(dir)
+}
+
+/// `(file, line)` pairs of the JSON violations, sorted.
+fn json_hits(assert: assert_cmd::assert::Assert) -> Vec<(String, u64)> {
+    let out = assert.get_output().stdout.clone();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    let mut hits: Vec<(String, u64)> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| {
+            (
+                x["filename"]
+                    .as_str()
+                    .unwrap()
+                    .trim_start_matches("./")
+                    .to_owned(),
+                x["location"]["row"]
+                    .as_u64()
+                    .or(x["line"].as_u64())
+                    .unwrap(),
+            )
+        })
+        .collect();
+    hits.sort();
+    hits
+}
+
+#[test]
+fn changed_since_reports_only_new_violations() {
+    let Some(repo) = git_repo() else { return };
+    let d = repo.path();
+    std::fs::write(
+        d.join("a.py"),
+        "from os.path import join\nx = 1\nfrom os.path import exists\n",
+    )
+    .unwrap();
+    let hits = json_hits(konform_in(
+        d,
+        &[
+            "--changed-since",
+            "HEAD",
+            "--output-format",
+            "json",
+            "--exit-zero",
+        ],
+    ));
+    assert_eq!(hits, vec![("a.py".to_owned(), 3)]);
+}
+
+/// A repo whose pyproject defines a `breakpoint` pattern, with `main.py`
+/// committed and a `breakpoint()` added afterwards on line 6.
+fn breakpoint_repo() -> Option<tempfile::TempDir> {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    git_in(d, &["init", "-q"])?;
+    std::fs::write(
+        d.join("pyproject.toml"),
+        "[tool.konform]\n[[tool.konform.lint.user-defined-patterns.rules]]\n\
+         id = \"KPT001\"\nmessage = \"no breakpoint\"\n\
+         pattern = '\\bbreakpoint\\('\nlevel = \"error\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        d.join("main.py"),
+        "from os import sep\nfrom os import path\n\n\nx = 1\n",
+    )
+    .unwrap();
+    git_in(d, &["add", "."])?;
+    git_in(d, &["commit", "-q", "-m", "init"])?;
+    let mut src = std::fs::read_to_string(d.join("main.py")).unwrap();
+    src.push_str("breakpoint()\n");
+    std::fs::write(d.join("main.py"), src).unwrap();
+    Some(dir)
+}
+
+/// `konform check` in `dir` without `--isolated`, so the project config loads.
+fn konform_with_config(dir: &std::path::Path, args: &[&str]) -> assert_cmd::assert::Assert {
+    Command::cargo_bin("konform")
+        .unwrap()
+        .current_dir(dir)
+        .args(["check", "--no-cache"])
+        .args(args)
+        .assert()
+}
+
+#[test]
+fn changed_since_without_paths_loads_the_project_config() {
+    let Some(repo) = breakpoint_repo() else {
+        return;
+    };
+    let out = konform_with_config(repo.path(), &["--changed-since", "HEAD"]).code(1);
+    let stdout = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(
+        format!("{stdout}{stderr}").contains("KPT001"),
+        "{stdout}\n{stderr}"
+    );
+}
+
+#[test]
+fn fix_with_a_scope_follows_lines_the_fix_moved() {
+    let Some(repo) = breakpoint_repo() else {
+        return;
+    };
+    // Fixing the two imports on unchanged lines 1-2 moves `breakpoint()`
+    // from line 6 to line 5; it must still be reported.
+    let hits = json_hits(konform_with_config(
+        repo.path(),
+        &[
+            "--fix",
+            "--changed-since",
+            "HEAD",
+            "--output-format",
+            "json",
+            "--exit-zero",
+        ],
+    ));
+    assert_eq!(hits, vec![("main.py".to_owned(), 5)]);
+}
+
+#[test]
+fn changed_since_spans_commits_and_untracked_and_hides_untouched_files() {
+    let Some(repo) = git_repo() else { return };
+    let d = repo.path();
+    git_in(d, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(
+        d.join("a.py"),
+        "from os.path import join\nfrom os import sep\n",
+    )
+    .unwrap();
+    git_in(d, &["commit", "-qam", "one"]);
+    std::fs::write(d.join("c.py"), "from os.path import join\n").unwrap();
+    git_in(d, &["add", "c.py"]);
+    git_in(d, &["commit", "-qm", "two"]);
+    std::fs::write(d.join("d.py"), "from os.path import join\n").unwrap();
+    let hits = json_hits(konform_in(
+        d,
+        &[
+            "--changed-since",
+            "main",
+            "--output-format",
+            "json",
+            "--exit-zero",
+        ],
+    ));
+    let files: Vec<&str> = hits.iter().map(|h| h.0.as_str()).collect();
+    assert_eq!(files, vec!["a.py", "c.py", "d.py"]);
+    assert_eq!(hits[0].1, 2);
+    konform_in(d, &["--changed-since", "main", "--show-files"])
+        .success()
+        .stdout(contains("c.py"))
+        .stdout(contains("b.py").not());
+}
+
+#[test]
+fn changed_since_deletion_only_exits_zero() {
+    let Some(repo) = git_repo() else { return };
+    let d = repo.path();
+    std::fs::write(d.join("a.py"), "from os.path import join\n").unwrap();
+    konform_in(d, &["--changed-since", "HEAD"]).success();
+}
+
+#[test]
+fn changed_since_rename_with_edit_reports_new_path() {
+    let Some(repo) = git_repo() else { return };
+    let d = repo.path();
+    git_in(d, &["mv", "b.py", "renamed.py"]);
+    std::fs::write(
+        d.join("renamed.py"),
+        "from os.path import join\nfrom os import sep\n",
+    )
+    .unwrap();
+    let hits = json_hits(konform_in(
+        d,
+        &[
+            "--changed-since",
+            "HEAD",
+            "--output-format",
+            "json",
+            "--exit-zero",
+        ],
+    ));
+    assert_eq!(hits, vec![("renamed.py".to_owned(), 2)]);
+}
+
+#[test]
+fn diff_file_and_stdin_give_same_output() {
+    let Some(repo) = git_repo() else { return };
+    let d = repo.path();
+    std::fs::write(
+        d.join("a.py"),
+        "from os.path import join\nx = 1\nfrom os import sep\n",
+    )
+    .unwrap();
+    let patch = git_in(d, &["diff", "--unified=3"]).unwrap();
+    std::fs::write(d.join("change.patch"), &patch).unwrap();
+    let args = |p: &'static str| ["--diff-file", p, "--output-format", "json", "--exit-zero"];
+    let from_file = json_hits(konform_in(d, &args("change.patch")));
+    let out = Command::cargo_bin("konform")
+        .unwrap()
+        .current_dir(d)
+        .args(["check", "--isolated", "--no-cache"])
+        .args(args("-"))
+        .write_stdin(patch)
+        .assert();
+    let from_stdin = json_hits(out);
+    assert_eq!(from_file, vec![("a.py".to_owned(), 3)]);
+    assert_eq!(from_file, from_stdin);
+}
+
+#[test]
+fn changed_since_bad_rev_exits_two_and_works_from_subdirectory() {
+    let Some(repo) = git_repo() else { return };
+    let d = repo.path();
+    konform_in(d, &["--changed-since", "no-such-rev"]).code(2);
+    std::fs::create_dir(d.join("sub")).unwrap();
+    std::fs::write(d.join("sub/s.py"), "from os.path import join\n").unwrap();
+    let hits = json_hits(konform_in(
+        &d.join("sub"),
+        &[
+            "--changed-since",
+            "HEAD",
+            "--output-format",
+            "json",
+            "--exit-zero",
+        ],
+    ));
+    assert_eq!(hits, vec![("s.py".to_owned(), 1)]);
+}
+
+#[test]
+fn no_scope_flags_leaves_behaviour_unchanged() {
+    let Some(repo) = git_repo() else { return };
+    let hits = json_hits(konform_in(
+        repo.path(),
+        &[".", "--output-format", "json", "--exit-zero"],
+    ));
+    assert_eq!(hits.len(), 2);
+}

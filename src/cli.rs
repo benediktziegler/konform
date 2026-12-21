@@ -466,6 +466,21 @@ pub struct AstArgs {
     pub file: std::path::PathBuf,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum RuleFormat {
+    Text,
+    Json,
+    Markdown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum SchemaKind {
+    /// The structural rules file (konform_rules.toml).
+    Rules,
+    /// The rule catalog JSON.
+    Catalog,
+}
+
 #[derive(Args, Debug)]
 pub struct RuleArgs {
     /// List all available rules and exit.
@@ -478,12 +493,23 @@ pub struct RuleArgs {
     #[arg(long)]
     pub explain: Option<String>,
 
-    /// Print the JSON Schema of the structural rules file and exit.
+    /// Print a JSON Schema and exit: `rules` (default) is the structural
+    /// rules file, `catalog` is the output of `--list --format json`.
     ///
     /// Save it and point your editor at it for completion, e.g. with taplo:
     /// `#:schema ./konform-rules.schema.json` at the top of konform_rules.toml.
-    #[arg(long, default_value_t = false)]
-    pub schema: bool,
+    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "rules")]
+    pub schema: Option<SchemaKind>,
+
+    /// Output format of `--list` and `--explain`. `json` is the machine-readable
+    /// rule catalog; `markdown` a generated rules page. Ignored by `--test`.
+    #[arg(long, value_enum, default_value = "text")]
+    pub format: RuleFormat,
+
+    /// Only list rules whose code starts with one of these prefixes
+    /// (comma-separated), e.g. `--select KIS,KST001`.
+    #[arg(long, value_delimiter = ',')]
+    pub select: Vec<String>,
 
     /// Run the `test.valid` / `test.invalid` snippets embedded in user rules
     /// (KST rules and KPT patterns).

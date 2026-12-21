@@ -1214,6 +1214,53 @@ fn kst_rules_are_listed_and_explainable() {
         .stdout(contains("decorated_with"));
 }
 
+#[test]
+fn rule_catalog_json_and_markdown() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("pyproject.toml"), "[tool.konform]\n").unwrap();
+    std::fs::write(dir.path().join("konform_rules.toml"), NO_ASSERT_RULE).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::cargo_bin("konform")
+            .unwrap()
+            .current_dir(dir.path())
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(out).unwrap()
+    };
+
+    let a = run(&["rule", "--list", "--format", "json", "--select", "KST"]);
+    let b = run(&["rule", "--list", "--format", "json", "--select", "KST"]);
+    assert_eq!(a, b);
+    let v: serde_json::Value = serde_json::from_str(&a).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(v["rules"][0]["code"], "KST001");
+    assert_eq!(v["rules"][0]["level"], "error");
+    assert_eq!(v["rules"][0]["origin"]["file"], "konform_rules.toml");
+
+    let one: serde_json::Value =
+        serde_json::from_str(&run(&["rule", "--explain", "KST001", "--format", "json"])).unwrap();
+    assert_eq!(one["rules"].as_array().unwrap().len(), 1);
+    let md = run(&["rule", "--explain", "KST001", "--format", "markdown"]);
+    assert!(md.contains("KST001") && md.contains("pytest.fixture"));
+    let list_md = run(&["rule", "--list", "--format", "markdown", "--select", "KST"]);
+    assert!(list_md.contains("## KST001: no assert in pytest fixtures"));
+
+    let schema: serde_json::Value =
+        serde_json::from_str(&run(&["rule", "--schema", "catalog"])).unwrap();
+    assert!(schema["$defs"]["rule"].is_object());
+    let rules_schema = run(&["rule", "--schema"]);
+    assert!(rules_schema.contains("structural"));
+
+    let text = run(&["rule", "--list"]);
+    assert!(text.contains("KST001") && text.contains("no assert in pytest fixtures"));
+    assert!(!text.starts_with('{'));
+}
+
 /// Editing `konform_rules.toml` must not replay results cached under the old
 /// rule, even though the checked `.py` file is unchanged.
 #[test]

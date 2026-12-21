@@ -128,7 +128,9 @@ konform rule [OPTIONS]
 | ------ | ----------- |
 | `--list` | List all available rules and exit |
 | `--explain <EXPLAIN>` | Print full documentation for a rule code and exit.<br><br>Example: `konform rule --explain KIS001` |
-| `--schema` | Print the JSON Schema of the structural rules file and exit.<br><br>Save it and point your editor at it for completion, e.g. with taplo: `#:schema ./konform-rules.schema.json` at the top of konform_rules.toml. |
+| `--schema <SCHEMA>` | Print a JSON Schema and exit: `rules` (default) is the structural rules file, `catalog` is the output of `--list --format json`.<br><br>Save it and point your editor at it for completion, e.g. with taplo: `#:schema ./konform-rules.schema.json` at the top of konform_rules.toml.<br><br>• `rules`: The structural rules file (konform_rules.toml)<br>• `catalog`: The rule catalog JSON |
+| `--format <FORMAT>` | Output format of `--list` and `--explain`. `json` is the machine-readable rule catalog; `markdown` a generated rules page. Ignored by `--test`<br><br>Possible values: `text`, `json`, `markdown`<br><br>Default: `text` |
+| `--select <SELECT>` | Only list rules whose code starts with one of these prefixes (comma-separated), e.g. `--select KIS,KST001` |
 | `--test` | Run the `test.valid` / `test.invalid` snippets embedded in user rules (KST rules and KPT patterns).<br><br>Exits 1 if any snippet fails, 2 if a rule definition is invalid. |
 | `--tags <TAGS>` | Only consider user rules carrying any of these tags (comma-separated).<br><br>Applies to --list and --test; built-in rules have no tags, so they are left out. Tags are case-sensitive. |
 

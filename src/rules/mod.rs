@@ -22,6 +22,7 @@ use ruff_text_size::Ranged;
 // ---------------------------------------------------------------------------
 // Sub-modules
 // ---------------------------------------------------------------------------
+pub mod catalog;
 pub mod docs;
 mod import_fix;
 pub mod kis001;
@@ -259,6 +260,8 @@ pub struct RuleDoc {
     pub tags: Vec<String>,
     /// The `docs` table of a user-defined rule.
     pub user_docs: user_rule::UserRuleDocs,
+    /// Extra metadata for the machine-readable catalog.
+    pub meta: catalog::RuleMeta,
 }
 
 impl RuleDoc {
@@ -273,6 +276,25 @@ impl RuleDoc {
             explain: rule.explain(),
             tags: Vec::new(),
             user_docs: user_rule::UserRuleDocs::default(),
+            meta: catalog::RuleMeta {
+                fix: rule.fixable().then(|| {
+                    if rule.is_unsafe_fix() {
+                        catalog::FixSafety::Unsafe
+                    } else {
+                        catalog::FixSafety::Safe
+                    }
+                }),
+                examples: rule
+                    .docs()
+                    .example
+                    .map(|e| catalog::Examples {
+                        invalid: vec![e.bad.to_owned()],
+                        valid: vec![e.good.to_owned()],
+                        fixed: vec![],
+                    })
+                    .unwrap_or_default(),
+                ..catalog::RuleMeta::default()
+            },
         }
     }
 }
@@ -410,8 +432,10 @@ pub trait Rule: Send + Sync {
     /// The default is a single entry for [`Rule::code`]. Rules whose codes
     /// come from user configuration (KPT) override this to list each one;
     /// `cfg` is the same rule config passed to [`Rule::check`].
-    fn catalog(&self, _cfg: &toml::Value) -> Vec<RuleDoc> {
-        vec![RuleDoc::of(self)]
+    fn catalog(&self, cfg: &toml::Value) -> Vec<RuleDoc> {
+        let mut doc = RuleDoc::of(self);
+        doc.meta.level = catalog::builtin_level(self, cfg);
+        vec![doc]
     }
 
     /// The codes this rule can report under `cfg`: [`Rule::code`], or for

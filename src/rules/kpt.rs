@@ -580,7 +580,9 @@ impl Rule for KptRule {
     fn catalog(&self, cfg: &toml::Value) -> Vec<RuleDoc> {
         let patterns = self.patterns(cfg);
         if patterns.is_empty() {
-            return vec![RuleDoc::of(self)];
+            let mut doc = RuleDoc::of(self);
+            doc.meta.placeholder = true;
+            return vec![doc];
         }
         patterns
             .iter()
@@ -593,6 +595,24 @@ impl Rule for KptRule {
                 name: "User pattern".to_owned(),
                 description: p.message.clone(),
                 explain: format!("{}\n{}", p.explain(), self.explain()),
+                meta: crate::rules::catalog::RuleMeta {
+                    level: Some(p.level),
+                    files: p.raw_files.clone(),
+                    help: p.help.clone(),
+                    origin: crate::rules::catalog::Origin::User {
+                        file: (p.source != INLINE_SOURCE).then(|| p.source.clone()),
+                    },
+                    fix: p
+                        .replacement
+                        .as_ref()
+                        .map(|_| crate::rules::catalog::FixSafety::Safe),
+                    examples: crate::rules::catalog::Examples {
+                        invalid: p.tests.invalid.clone(),
+                        valid: p.tests.valid.clone(),
+                        fixed: vec![],
+                    },
+                    placeholder: false,
+                },
             })
             .collect()
     }

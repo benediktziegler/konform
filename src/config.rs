@@ -291,9 +291,18 @@ impl RuleSelection {
     /// `true` when `code` is selected (or nothing is selected explicitly)
     /// and not ignored. All lists use prefix matching.
     pub fn is_enabled(&self, code: &str) -> bool {
-        let selected = self.select.is_empty() || self.explicitly_selected(code);
-        let ignored = self.ignore.iter().any(|i| code.starts_with(i.as_str()));
-        selected && !ignored
+        self.selects(code) && !self.ignores(code)
+    }
+
+    /// `true` when `select` / `extend_select` cover `code`, whatever `ignore`
+    /// says. An empty `select` covers every code.
+    pub fn selects(&self, code: &str) -> bool {
+        self.select.is_empty() || self.explicitly_selected(code)
+    }
+
+    /// `true` when an `ignore` entry is a prefix of `code`.
+    pub fn ignores(&self, code: &str) -> bool {
+        self.ignore.iter().any(|i| code.starts_with(i.as_str()))
     }
 
     /// Like [`Self::is_enabled`], but an `opt_in` rule additionally needs an

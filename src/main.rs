@@ -549,6 +549,14 @@ Check `[tool.konform] python` (or your virtualenv) and try again.",
             );
         }
     }
+    if theme::is_verbose() {
+        for note in engine::unselected_rule_notes(&active_rules, &config) {
+            eprintln!(
+                "{} {note}",
+                output::paint_stderr("note:", |s| s.cyan().bold().to_string())
+            );
+        }
+    }
     if args.show_settings {
         warn_config_errors(&config);
         print!("{}", settings_toml(&config, &active_rules, &python));
@@ -1229,12 +1237,22 @@ fn run_rule(args: RuleArgs, isolated: bool) {
     if args.list {
         match args.format {
             cli::RuleFormat::Text => {
+                let unselected: std::collections::HashSet<String> =
+                    engine::unselected_user_rules(&all, &config)
+                        .into_iter()
+                        .map(|u| u.code)
+                        .collect();
                 for doc in docs.iter().filter(|d| {
                     args.select.is_empty()
                         || args.select.iter().any(|p| d.code.starts_with(p.as_str()))
                 }) {
+                    let marker = if unselected.contains(&doc.code) {
+                        "  (not selected)"
+                    } else {
+                        ""
+                    };
                     println!(
-                        "{:8}  {:<10}  {:<24}  {}: {}",
+                        "{:8}  {:<10}  {:<24}  {}: {}{marker}",
                         doc.code, doc.category, doc.config_name, doc.name, doc.description,
                     );
                 }

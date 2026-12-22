@@ -169,6 +169,26 @@ fn origin_file(file: &str, config: &Config) -> String {
     rel.join("/")
 }
 
+/// Where a user rule is defined, relative to the config directory: its
+/// rules file, or the config file's name for an inline rule. `None` for a
+/// built-in rule.
+pub(crate) fn user_rule_source(origin: &Origin, config: &Config) -> Option<String> {
+    match origin {
+        Origin::Builtin => None,
+        Origin::User { file: Some(f) } => Some(origin_file(f, config)),
+        Origin::User { file: None } => Some(
+            config
+                .config_file
+                .as_deref()
+                .and_then(Path::file_name)
+                .map_or_else(
+                    || "inline config".to_owned(),
+                    |n| n.to_string_lossy().into_owned(),
+                ),
+        ),
+    }
+}
+
 /// Build the catalog from rule docs (paired with the rule's `opt_in`).
 pub fn build(docs: &[(RuleDoc, bool)], config: &Config, select: &[String]) -> Catalog {
     let mut rules: Vec<Entry> = docs
@@ -177,25 +197,12 @@ pub fn build(docs: &[(RuleDoc, bool)], config: &Config, select: &[String]) -> Ca
         .filter(|(d, _)| select.is_empty() || select.iter().any(|p| d.code.starts_with(p.as_str())))
         .map(|(d, opt_in)| {
             let m = &d.meta;
-            let origin = match &m.origin {
-                Origin::Builtin => EntryOrigin {
-                    kind: "builtin",
-                    file: None,
+            let origin = EntryOrigin {
+                kind: match m.origin {
+                    Origin::Builtin => "builtin",
+                    Origin::User { .. } => "user",
                 },
-                Origin::User { file } => EntryOrigin {
-                    kind: "user",
-                    file: Some(match file {
-                        Some(f) => origin_file(f, config),
-                        None => config
-                            .config_file
-                            .as_deref()
-                            .and_then(Path::file_name)
-                            .map_or_else(
-                                || "inline config".to_owned(),
-                                |n| n.to_string_lossy().into_owned(),
-                            ),
-                    }),
-                },
+                file: user_rule_source(&m.origin, config),
             };
             let ud = &d.user_docs;
             let docs_block = (ud.rationale.is_some() || !ud.see.is_empty()).then(|| EntryDocs {

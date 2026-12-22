@@ -199,6 +199,80 @@ pub fn selector_warnings(rules: &[Box<dyn Rule>], config: &Config) -> Vec<String
     warnings
 }
 
+/// A user-defined rule (a KPT pattern or a KST rule) that no `select` /
+/// `extend-select` entry covers, so it never runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnselectedRule {
+    pub code: String,
+    /// Where the rule is defined: its rules file, or the config file's name
+    /// for an inline rule.
+    pub source: String,
+}
+
+/// The user-defined rules that `config` defines but does not select.
+///
+/// Selectors match codes by prefix, so a rule whose id starts with neither
+/// `KPT` nor `KST` (say `CTFW001`) is left out by `select = ["KPT"]`. Rules
+/// that an `ignore` entry covers are left out on purpose and not listed;
+/// neither are built-in rules, since opt-in ones are off by design.
+pub fn unselected_user_rules(rules: &[Box<dyn Rule>], config: &Config) -> Vec<UnselectedRule> {
+    let selection = config.selection();
+    let mut out: Vec<UnselectedRule> = rules
+        .iter()
+        .filter(|r| r.gates_per_violation())
+        .flat_map(|r| r.catalog(config.rule_config(r.config_name())))
+        .filter(|d| !d.meta.placeholder)
+        .filter(|d| !selection.selects(&d.code) && !selection.ignores(&d.code))
+        .filter_map(|d| {
+            let source = crate::rules::catalog::user_rule_source(&d.meta.origin, config)?;
+            Some(UnselectedRule {
+                code: d.code,
+                source,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.code.cmp(&b.code));
+    out
+}
+
+/// The verbose note for each rule in [`unselected_user_rules`], e.g.
+///
+/// ```text
+/// CTFW001 (konform_rules.toml) is defined but not selected, so it never runs.
+///       select = ["KIS001", "KPT"] has no entry that is a prefix of CTFW001.
+/// ```
+pub fn unselected_rule_notes(rules: &[Box<dyn Rule>], config: &Config) -> Vec<String> {
+    let unselected = unselected_user_rules(rules, config);
+    if unselected.is_empty() {
+        return Vec::new();
+    }
+    let list = |l: &[String]| {
+        let items: Vec<String> = l.iter().map(|s| format!("{s:?}")).collect();
+        format!("[{}]", items.join(", "))
+    };
+    let lint = &config.lint;
+    let selectors = if lint.extend_select.is_empty() {
+        format!("select = {} has", list(&lint.select))
+    } else {
+        format!(
+            "select = {} and extend-select = {} have",
+            list(&lint.select),
+            list(&lint.extend_select)
+        )
+    };
+    unselected
+        .iter()
+        .map(|u| {
+            format!(
+                "{code} ({source}) is defined but not selected, so it never runs.\n      \
+                 {selectors} no entry that is a prefix of {code}.",
+                code = u.code,
+                source = u.source,
+            )
+        })
+        .collect()
+}
+
 /// Drop the violations that `config.lint.per_file_ignores` suppresses for `path`.
 fn apply_per_file_ignores(path: &Path, violations: &mut Vec<Violation>, config: &Config) {
     if config.lint.per_file_ignores.is_empty() || violations.is_empty() {
@@ -620,6 +694,83 @@ mod tests {
         );
         config.lint.select = vec!["ACME001".into(), "ACME".into()];
         assert!(selector_warnings(&rules, &config).is_empty());
+    }
+
+    // ── user-defined rules that no selector covers ──────────────────────
+
+    fn with_patterns(ids: &[&str]) -> Config {
+        let mut config = Config::default();
+        let rules: String = ids
+            .iter()
+            .map(|id| format!("[[rules]]\nid = \"{id}\"\nmessage = \"m\"\npattern = 'x'\n"))
+            .collect();
+        config.lint.rules.insert(
+            "user-defined-patterns".into(),
+            toml::from_str(&rules).unwrap(),
+        );
+        config.config_file = Some(std::path::PathBuf::from("/p/pyproject.toml"));
+        config
+    }
+
+    #[test]
+    fn unselected_user_rules_are_the_ones_no_selector_covers() {
+        let rules = all_rules(probe(), None);
+        let mut config = with_patterns(&["CTFW001", "KPT002", "ACME001", "ACME002"]);
+        config.lint.select = vec!["KIS001".into(), "KPT".into()];
+        config.lint.extend_select = vec!["ACME001".into()];
+        let codes: Vec<String> = unselected_user_rules(&rules, &config)
+            .into_iter()
+            .map(|u| u.code)
+            .collect();
+        assert_eq!(codes, ["ACME002", "CTFW001"]);
+    }
+
+    #[test]
+    fn unselected_user_rules_skip_ignored_rules_and_an_empty_select() {
+        let rules = all_rules(probe(), None);
+        let mut config = with_patterns(&["CTFW001", "CTFW002"]);
+        assert!(unselected_user_rules(&rules, &config).is_empty());
+        config.lint.select = vec!["KIS".into()];
+        config.lint.ignore = vec!["CTFW002".into()];
+        let unselected = unselected_user_rules(&rules, &config);
+        assert_eq!(
+            unselected,
+            [UnselectedRule {
+                code: "CTFW001".into(),
+                source: "pyproject.toml".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn unselected_user_rules_leave_out_opt_in_builtin_rules() {
+        let rules = all_rules(probe(), None);
+        let mut config = Config::default();
+        config.lint.select = vec!["KIS".into()];
+        assert!(unselected_user_rules(&rules, &config).is_empty());
+    }
+
+    #[test]
+    fn unselected_rule_notes_name_the_rule_and_the_selectors() {
+        let rules = all_rules(probe(), None);
+        let mut config = with_patterns(&["CTFW001"]);
+        config.lint.select = vec!["KIS001".into(), "KPT".into()];
+        let notes = unselected_rule_notes(&rules, &config);
+        assert_eq!(
+            notes,
+            [
+                "CTFW001 (pyproject.toml) is defined but not selected, so it never runs.\n      \
+              select = [\"KIS001\", \"KPT\"] has no entry that is a prefix of CTFW001."
+            ]
+        );
+        config.lint.extend_select = vec!["KNQ".into()];
+        let notes = unselected_rule_notes(&rules, &config);
+        assert!(
+            notes[0].contains(
+                "select = [\"KIS001\", \"KPT\"] and extend-select = [\"KNQ\"] have no entry"
+            ),
+            "{notes:?}"
+        );
     }
 
     #[test]

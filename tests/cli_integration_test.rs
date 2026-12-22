@@ -1565,6 +1565,54 @@ fn unknown_rule_selectors_are_warned_about() {
         .stderr(contains("`KIS`").not());
 }
 
+/// A user-defined rule that no selector covers never runs; `-v` says so,
+/// and `rule --list` marks it.
+#[test]
+fn unselected_user_rules_are_noted_in_verbose_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("t.py");
+    std::fs::write(&file, "import os\nos.environ\n").unwrap();
+    std::fs::write(
+        dir.path().join("pyproject.toml"),
+        "[tool.konform.lint]\nselect = [\"KIS001\", \"KPT\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("konform_rules.toml"),
+        "[[patterns]]\nid = \"CTFW001\"\nmessage = \"os.environ found.\"\npattern = 'os\\.environ'\n",
+    )
+    .unwrap();
+    let note = "CTFW001 (konform_rules.toml) is defined but not selected, so it never runs.";
+    let run = |args: &[&str]| {
+        Command::cargo_bin("konform")
+            .unwrap()
+            .current_dir(dir.path())
+            .args(args)
+            .assert()
+    };
+    run(&["check", "--no-cache", "-v", "t.py"])
+        .success()
+        .stderr(contains(note))
+        .stderr(contains(
+            "select = [\"KIS001\", \"KPT\"] has no entry that is a prefix of CTFW001.",
+        ));
+    run(&["check", "--no-cache", "t.py"])
+        .success()
+        .stderr(contains(note).not());
+    run(&[
+        "check",
+        "--no-cache",
+        "-v",
+        "--extend-select",
+        "CTFW",
+        "t.py",
+    ])
+    .stderr(contains(note).not());
+    run(&["rule", "--list"])
+        .success()
+        .stdout(contains("os.environ found.  (not selected)"));
+}
+
 /// A directory whose only violation is a KIS001 warning, with `extra` added
 /// to its `konform.toml`.
 fn warning_dir(extra: &str) -> tempfile::TempDir {

@@ -52,6 +52,21 @@ code, built-in or user-defined, is most likely a typo: `check` warns about it, a
 does the language server. When konform renames a rule code, the old code keeps working
 in these settings and in `# noqa` comments, with a warning to update it.
 
+The other direction is quieter: a user-defined rule (a KPT pattern or KST rule) whose
+id no `select` / `extend-select` entry is a prefix of never runs. With
+`select = ["KIS001", "KPT"]`, a pattern with id `CTFW001` is skipped. `check -v`
+names each such rule, and `konform rule --list` marks it `(not selected)`:
+
+```console
+$ konform check -v
+note: CTFW001 (konform_rules.toml) is defined but not selected, so it never runs.
+      select = ["KIS001", "KPT"] has no entry that is a prefix of CTFW001.
+```
+
+Rules that an `ignore` entry covers, and opt-in built-in rules such as `KNQ001`, are
+off on purpose and not mentioned. Add the id (or a prefix of it) to `select` or
+`extend-select` to run the rule.
+
 ## Per-rule tables
 
 Each rule's settings live in a table keyed by a stable *config name* (shown by
